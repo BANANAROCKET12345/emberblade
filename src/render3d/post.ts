@@ -199,6 +199,29 @@ export class PostPipeline {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Starts compiling every pass; the driver works on them in parallel. */
+  compile(): Promise<unknown> {
+    const jobs: Promise<unknown>[] = [];
+    const queue = (mat: THREE.Material, out: THREE.WebGLRenderTarget | null) => {
+      this.quad.material = mat;
+      this.renderer.setRenderTarget(out);
+      jobs.push(this.renderer.compileAsync(this.scene, this.camera));
+    };
+    queue(this.shaftMat, this.shaftRT);
+    queue(this.mixMat, this.mixRT);
+    if (this.quality.dofTaps > 0) queue(this.dofMat, this.dofRT);
+    queue(this.gradeMat, null);
+    // The bloom pass draws a triangle without normals, which selects another shader variant
+    const quad = this.quad.geometry;
+    this.quad.geometry = quad.clone().deleteAttribute('normal');
+    for (const value of Object.values(this.bloom ?? {}).flat()) {
+      if (value instanceof THREE.ShaderMaterial) queue(value, this.mixRT);
+    }
+    this.quad.geometry.dispose();
+    this.quad.geometry = quad;
+    return Promise.all(jobs);
+  }
+
   render(camera: THREE.PerspectiveCamera, g: GradeState): void {
     const m = this.mixMat.uniforms;
     m.uInvViewProj.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);

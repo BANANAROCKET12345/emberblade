@@ -28,9 +28,11 @@ export type RigDef = Partial<Record<RigPart, PartDef>> & { body: PartDef };
 
 const geometryCache = new Map<string, THREE.BufferGeometry>();
 
-/** Sculpts every part of a rig ahead of time and returns the geometries. */
-export function prepareRig(key: string, def: RigDef): THREE.BufferGeometry[] {
-  return (Object.keys(def) as RigPart[]).map((name) => partGeometry(key, name, def[name]!));
+/** One job per part, so the sculpting can be spread over several frames. */
+export type SculptJob = () => THREE.BufferGeometry;
+
+export function rigJobs(key: string, def: RigDef): SculptJob[] {
+  return (Object.keys(def) as RigPart[]).map((name) => () => partGeometry(key, name, def[name]!));
 }
 
 function partGeometry(key: string, name: RigPart, part: PartDef): THREE.BufferGeometry {

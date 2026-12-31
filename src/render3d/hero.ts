@@ -1,22 +1,23 @@
 import * as THREE from 'three';
 import { getWeaponDef } from '../data/weapons';
 import { PALETTE, PlayerState, WeaponId } from '../types';
-import { ActorUniforms, ball, blade, createActorMaterial, cyl, gem, PartBuilder, Surface, torus } from './parts';
-import { BRONZE, buildRig, prepareRig, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, STEEL } from './rig';
+import { actorClock, ActorUniforms, ball, blade, createActorMaterial, cyl, gem, PartBuilder, Surface, torus } from './parts';
+import { BRONZE, buildRig, rigJobs, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, SculptJob, STEEL } from './rig';
 import { bladeOutline, lock, P3, Sculpt, sculpt, skirt } from './sculpt';
 import { clamp, damp, lerp, lerpAngle, wx, wz } from './space';
 
 // ---------------------------------------------------------------- Look
 
 /** Hip height; the legs hang from here. */
-const HIP = 0.76;
-const COAT: Surface = { color: '#2b2427', rough: 0.72 };
-const COAT_DARK: Surface = { color: '#1c1719', rough: 0.8 };
-const CRIMSON: Surface = { color: '#9c1228', rough: 0.72 };
-const SKIN: Surface = { color: '#c98f77', rough: 0.66, glow: 0.03 };
-const HAIR: Surface = { color: '#6b7687', rough: 0.46 };
-const HAIR_SHADE: Surface = { color: '#39424f', rough: 0.55 };
-const HAIR_LIGHT: Surface = { color: '#929eae', rough: 0.38 };
+const LEG_STRETCH = 1.1;
+const HIP = 0.76 * LEG_STRETCH;
+const COAT: Surface = { color: '#2b2427', rough: 0.72, kind: 'cloth' };
+const COAT_DARK: Surface = { color: '#1c1719', rough: 0.8, kind: 'cloth' };
+const CRIMSON: Surface = { color: '#9c1228', rough: 0.72, kind: 'cloth' };
+const SKIN: Surface = { color: '#e2ab92', rough: 0.66, glow: 0.03, kind: 'skin' };
+const HAIR: Surface = { color: '#929daf', rough: 0.46, kind: 'hair' };
+const HAIR_SHADE: Surface = { color: '#5a6577', rough: 0.55, kind: 'hair' };
+const HAIR_LIGHT: Surface = { color: '#c0cad6', rough: 0.38, kind: 'hair' };
 const INK: Surface = { color: '#1a1214', rough: 0.7 };
 /** Black lacquered steel; the gold lines carry the detail. */
 const PLATE: Surface = { color: '#3f3d42', metal: 0.9, rough: 0.3 };
@@ -91,6 +92,11 @@ function heroHead(b: PartBuilder, accent: string): void {
     line([[0.066, 0.058], [0.059, 0.08], [0.069, 0.112]], 0.0045, INK);
     line([[0.134, 0.034], [0.149, 0.07], [0.147, 0.118]], 0.0075, HAIR_SHADE);
   }
+  for (const m of [1, -1]) {
+    const { pos, normal } = skull.front(0.045, 0.108 * m);
+    const e = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), normal));
+    b.add(ball(1, 14, 10), { color: '#d07a66', rough: 0.7, kind: 'skin' }, [pos[0] - normal.x * 0.003, pos[1], pos[2] - normal.z * 0.003], [e.x, e.y, e.z], [0.0045, 0.013, 0.024]);
+  }
   const mouth = skull.front(0.012, 0);
   b.add(lock([[mouth.pos[0] - 0.003, 0.012, -0.018], [mouth.pos[0] + 0.002, 0.011, 0], [mouth.pos[0] - 0.003, 0.0135, 0.02]], 0.0036, 0.004, [1, 0, 0], { root: 0.3, tip: 0.2, bulge: 0.5 }), { color: '#8a3a38', rough: 0.7 });
 
@@ -103,13 +109,15 @@ function heroHead(b: PartBuilder, accent: string): void {
     }, 0.02),
     HAIR_SHADE,
   );
+  // Silver roots melt into the weapon's colour at the tips
+  const tips: Surface = { color: accent, rough: 0.4, glow: 0.55, kind: 'hair' };
   const strand = (pts: P3[], w: number, s: Surface = HAIR, up: P3 = [1, 0.6, 0]) => {
-    b.add(lock(pts, w, w * 0.42, up, { seg: 11, radial: 8, shade: 0.6 }), s);
+    b.add(lock(pts, w, w * 0.42, up, { seg: 11, radial: 8, shade: 0.6 }), s, [0, 0, 0], [0, 0, 0], 1, tips);
     // A finer strand rides on each wide one so the hair reads as layered
     if (w > 0.045) {
       const n = new THREE.Vector3(...up).normalize().multiplyScalar(w * 0.34);
       const fine = pts.map(([x, y, z], i): P3 => [x + n.x, y + n.y - i * 0.004, z + n.z + (i - 1) * w * 0.22]);
-      b.add(lock(fine, w * 0.36, w * 0.2, up, { seg: 11, radial: 6, shade: 0.75 }), HAIR_LIGHT);
+      b.add(lock(fine, w * 0.36, w * 0.2, up, { seg: 11, radial: 6, shade: 0.75 }), HAIR_LIGHT, [0, 0, 0], [0, 0, 0], 1, tips);
     }
   };
   // Fringe, parted to one side
@@ -125,8 +133,13 @@ function heroHead(b: PartBuilder, accent: string): void {
     strand([[-0.02, 0.385, 0.02 * m], [-0.13, 0.38, 0.1 * m], [-0.23, 0.31, 0.16 * m], [-0.31, 0.24, 0.19 * m]], 0.05, HAIR, [-0.3, 1, 0.3 * m]);
   }
   strand([[-0.12, 0.36, 0], [-0.25, 0.27, 0], [-0.27, 0.08, 0], [-0.25, -0.12, 0.01]], 0.07, HAIR, [-1, 0.3, 0]);
+  for (const m of [1, -1]) strand([[0.0, 0.33, 0.13 * m], [0.03, 0.2, 0.232 * m], [0.045, -0.02, 0.215 * m], [0.075, -0.235, 0.15 * m]], 0.034, HAIR, [0.1, 0.2, m]);
   strand([[0.0, 0.385, 0], [-0.13, 0.41, -0.01], [-0.25, 0.36, 0.01], [-0.34, 0.31, -0.02]], 0.05, HAIR, [-0.2, 1, 0]);
   strand([[-0.03, 0.385, 0], [-0.01, 0.42, 0.02], [0.05, 0.445, 0.05], [0.11, 0.42, 0.07]], 0.013);
+  // Moon hairpin
+  b.add(torus(0.036, 0.0085, Math.PI * 1.35, 26), GOLD, [0.075, 0.27, -0.205], [0.12, 0.35, 2.2]);
+  b.add(gem(0.016, 1), glow(accent, 3), [0.082, 0.268, -0.21]);
+  for (const [y, z] of [[0.215, -0.222], [0.185, -0.226]]) b.add(ball(0.0075, 10, 8), GOLD, [0.085, y, z]);
   // One dyed lock in the weapon's colour
   strand([[0.03, 0.372, 0.075], [0.125, 0.315, 0.165], [0.158, 0.2, 0.178], [0.15, 0.04, 0.15]], 0.024, { color: accent, rough: 0.45, glow: 0.7 }, [0.8, 0.4, 0.8]);
 }
@@ -181,6 +194,8 @@ function heroTorso(b: PartBuilder, accent: string): void {
       b.add(lock(plate, 0.082, 0.013, [0, 0.2, m], { root: 0.8, tip: 0.05, bulge: 0.35, seg: 12, radial: 12 }), GOLD, [0, -0.007, -0.003 * m]);
       b.add(lock(plate, 0.074, 0.016, [0, 0.2, m], { root: 0.8, tip: 0.05, bulge: 0.35, seg: 12, radial: 12 }), PLATE);
     }
+  // Standing collar with a gold edge
+  b.add(skirt([[0.215, 0.62], [0.175, 0.54], [0.13, 0.46], [0.115, 0.4]].map(([q, y]) => [q, y] as [number, number]), { gap: 2.5, folds: 3, depth: 0, seg: 40, thick: 0.012 }), COAT);
   // Scarf: loose wraps with a knot
   b.add(
     sculpt((s) => {
@@ -273,26 +288,41 @@ function heroRig(weapon: WeaponId): RigDef {
 }
 
 /** Sculpts the hero with every weapon, so switching on the title screen is instant. */
-export const prepareHero = (): THREE.BufferGeometry[] =>
-  (['katana', 'daggers', 'scythe'] as const).flatMap((id) => prepareRig(`hero-${id}`, heroRig(id)));
+export const heroJobs = (): SculptJob[] =>
+  (['katana', 'daggers', 'scythe'] as const).flatMap((id) => rigJobs(`hero-${id}`, heroRig(id)));
+
+interface DrapeOptions {
+  at: P3;
+  length: number;
+  /** Half width at the top and at the hem. */
+  width: [number, number];
+  /** Resting angle away from the body. */
+  rest: number;
+  /** How strongly wind and speed move it. */
+  loose: number;
+  phase: number;
+  crest: boolean;
+}
 
 /** Cloth sheet that trails the hero: every row follows the one above it with a little delay. */
-class Cape {
+class Drape {
   readonly mesh: THREE.Mesh;
   /** Row and column positions; tight pairs at the borders keep the gold trim crisp. */
   private static readonly T = [0, 0.09, 0.18, 0.27, 0.36, 0.45, 0.54, 0.63, 0.72, 0.8, 0.88, 0.945, 0.95, 1];
   private static readonly U = [-1, -0.925, -0.92, -0.76, -0.6, -0.44, -0.28, -0.12, 0.04, 0.2, 0.36, 0.52, 0.68, 0.82, 0.92, 0.925, 1];
-  private static readonly ROWS = Cape.T.length - 1;
-  private static readonly COLS = Cape.U.length - 1;
-  private readonly swing = new Float32Array(Cape.ROWS + 1);
-  private readonly sway = new Float32Array(Cape.ROWS + 1);
+  private static readonly ROWS = Drape.T.length - 1;
+  private static readonly COLS = Drape.U.length - 1;
+  private readonly swing = new Float32Array(Drape.ROWS + 1);
+  private readonly sway = new Float32Array(Drape.ROWS + 1);
   private readonly geo = new THREE.BufferGeometry();
+  private gust = 0;
 
-  constructor(material: THREE.Material) {
-    const { ROWS, COLS } = Cape;
+  constructor(material: THREE.Material, private readonly o: DrapeOptions) {
+    const { ROWS, COLS } = Drape;
     const n = (ROWS + 1) * (COLS + 1);
     const col = new Float32Array(n * 3);
-    const mre = new Float32Array(n * 3);
+    const mre = new Float32Array(n * 4);
+    const cloth = new Float32Array(n * 2);
     const idx: number[] = [];
     const red = new THREE.Color('#a3142b');
     const deep = new THREE.Color('#4d0a16');
@@ -301,30 +331,33 @@ class Cape {
     for (let i = 0; i <= ROWS; i++)
       for (let j = 0; j <= COLS; j++) {
         const o = i * (COLS + 1) + j;
-        const edge = Cape.T[i] >= 0.95 || Math.abs(Cape.U[j]) >= 0.925;
-        c.copy(red).lerp(deep, Cape.T[i] ** 1.4 * 0.8);
+        const edge = Drape.T[i] >= 0.95 || Math.abs(Drape.U[j]) >= 0.925;
+        c.copy(red).lerp(deep, Drape.T[i] ** 1.4 * 0.8);
         if (edge) c.copy(trim);
         col.set([c.r, c.g, c.b], o * 3);
-        mre.set([edge ? 0.9 : 0, edge ? 0.32 : 0.7, 0.02], o * 3);
+        mre.set([edge ? 0.9 : 0, edge ? 0.32 : 0.62, 0.02, edge ? 0 : 2], o * 4);
+        cloth.set(this.o.crest ? [Drape.U[j], Drape.T[i]] : [9, 9], o * 2);
         if (i < ROWS && j < COLS) idx.push(o, o + COLS + 1, o + 1, o + 1, o + COLS + 1, o + COLS + 2);
       }
     this.geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    this.geo.setAttribute('aMre', new THREE.BufferAttribute(mre, 3));
+    this.geo.setAttribute('aMre', new THREE.BufferAttribute(mre, 4));
+    this.geo.setAttribute('aCloth', new THREE.BufferAttribute(cloth, 2));
     this.geo.setIndex(idx);
     this.mesh = new THREE.Mesh(this.geo, material);
-    this.mesh.position.set(-0.075, 0.44, 0);
+    this.mesh.position.set(...this.o.at);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
-    this.swing.fill(0.36);
+    this.swing.fill(this.o.rest);
     this.shape(0, 0);
   }
 
   update(time: number, dt: number, lift: number, turn: number): void {
-    const { ROWS } = Cape;
-    this.swing[0] = lerp(this.swing[0], 0.36 + lift * 0.8, damp(16, dt));
+    this.gust += dt * lift * 5; // Accumulated, so a change of speed never jumps the wave
+    const { ROWS } = Drape;
+    this.swing[0] = lerp(this.swing[0], this.o.rest + lift * 0.8 * this.o.loose, damp(16, dt));
     this.sway[0] = lerp(this.sway[0], clamp(-turn * 0.1, -0.9, 0.9), damp(12, dt));
     for (let i = 1; i <= ROWS; i++) {
       this.swing[i] = lerp(this.swing[i], this.swing[i - 1], damp(34, dt));
@@ -334,26 +367,26 @@ class Cape {
   }
 
   private shape(time: number, lift: number): void {
-    const { ROWS, COLS } = Cape;
+    const { ROWS, COLS } = Drape;
     const pos = this.geo.attributes.position as THREE.BufferAttribute;
-    const length = 0.98;
+    const { length, width, loose, phase, crest } = this.o;
     let x = 0, y = 0, z = 0;
     for (let i = 0; i <= ROWS; i++) {
-      const t = Cape.T[i];
-      const seg = i ? (t - Cape.T[i - 1]) * length : 0;
-      const a = this.swing[i] - t * 0.12 + Math.sin(time * (2.2 + lift * 5) - i * 0.55) * (0.05 + lift * 0.13) * t;
+      const t = Drape.T[i];
+      const seg = i ? (t - Drape.T[i - 1]) * length : 0;
+      const a = this.swing[i] - t * 0.12 + Math.sin(time * 2.4 + phase + this.gust - i * 0.55) * (0.05 + lift * 0.13) * loose * t;
       if (i) {
         x -= Math.sin(a) * seg;
         y -= Math.cos(a) * seg;
-        z += Math.sin(this.sway[i]) * seg;
+        z += (Math.sin(this.sway[i]) + Math.sin(time * 1.7 + phase * 2 - i * 0.5) * (loose - 1) * 0.35 * t) * seg;
       }
-      const half = lerp(0.15, 0.36, t ** 0.8);
+      const half = lerp(width[0], width[1], t ** 0.8);
       for (let j = 0; j <= COLS; j++) {
-        const u = Cape.U[j];
-        const fold = Math.cos(u * 10.5 + Math.sin(time * 1.3) * 0.3) * 0.028 * t;
-        const wrap = u * u * lerp(0.075, 0.13, t);
+        const u = Drape.U[j];
+        const fold = Math.cos(u * 10.5 + Math.sin(time * 1.3) * 0.3) * 0.028 * t * (crest ? 1 : 0.35);
+        const wrap = crest ? u * u * lerp(0.075, 0.13, t) : 0;
         // Swallow-tail cut: long corners, short centre
-        const tail = t * t * t * (Math.abs(u) ** 1.5 * 0.13 - 0.02);
+        const tail = crest ? t * t * t * (Math.abs(u) ** 1.5 * 0.13 - 0.02) : t * t * t * u * 0.07;
         pos.setXYZ(i * (COLS + 1) + j, x + wrap + fold, y - tail - (1 - t) * u * u * 0.03, z + u * half);
       }
     }
@@ -375,13 +408,22 @@ export class HeroModel {
   private yaw = -Math.PI / 2;
   private phase = 0;
   private capeLift = 0;
-  private readonly cape: Cape;
+  /** Runs from 1 to 0 after a weapon change and spins the hero on the title screen. */
+  private flourish = 0;
+  private readonly drapes: Drape[];
+  private readonly cloth: THREE.Material;
 
   constructor() {
     const { material, uniforms } = createActorMaterial('#8fa3b8');
     this.material = material;
     this.uniforms = uniforms;
-    this.cape = new Cape(createActorMaterial('#8fa3b8', { cloth: true, uniforms }).material);
+    this.cloth = createActorMaterial('#8fa3b8', { cloth: true, uniforms }).material;
+    this.drapes = [
+      new Drape(this.cloth, { at: [-0.075, 0.44, 0], length: 0.98, width: [0.15, 0.36], rest: 0.36, loose: 1, phase: 0, crest: true }),
+      // Two loose scarf ends that stream behind the shoulders
+      new Drape(this.cloth, { at: [-0.125, 0.475, 0.075], length: 0.92, width: [0.03, 0.062], rest: 0.72, loose: 1.7, phase: 1.3, crest: false }),
+      new Drape(this.cloth, { at: [-0.125, 0.455, 0.04], length: 0.7, width: [0.028, 0.056], rest: 0.95, loose: 1.8, phase: 3.4, crest: false }),
+    ];
   }
 
   setWeapon(id: WeaponId): void {
@@ -389,8 +431,10 @@ export class HeroModel {
     this.weapon = id;
     this.root.clear();
     this.rig = buildRig(`hero-${id}`, heroRig(id), this.material, this.root);
-    this.rig.head!.scale.setScalar(0.88);
-    this.rig.body.add(this.cape.mesh);
+    this.rig.head!.scale.setScalar(0.82);
+    this.rig.legR!.scale.y = this.rig.legL!.scale.y = LEG_STRETCH;
+    this.flourish = 1;
+    this.drapes.forEach((d) => this.rig.body.add(d.mesh));
   }
 
   update(p: PlayerState, time: number, dt: number, title: boolean): void {
@@ -406,7 +450,9 @@ export class HeroModel {
     const target = title ? 1.2 : dashing ? Math.atan2(p.dashDirY, p.dashDirX) : p.aimAngle;
     const before = this.yaw;
     this.yaw = lerpAngle(this.yaw, target, damp(attacking ? 40 : 18, dt));
-    this.root.rotation.set(0, -this.yaw, 0);
+    this.flourish = title ? Math.max(0, this.flourish - dt * 1.35) : 0;
+    const spin = this.flourish ** 3;
+    this.root.rotation.set(0, -this.yaw + spin * Math.PI * 2, 0);
 
     let sink = 0;
     if (p.burrowState === 'diving') sink = clamp(p.burrowTimer / 0.15, 0, 1);
@@ -426,18 +472,33 @@ export class HeroModel {
     const lift = clamp(speed / 380, 0, 1.4) + (dashing ? 0.5 : 0);
     this.capeLift = lerp(this.capeLift, lift, damp(9, dt));
     const turned = Math.atan2(Math.sin(this.yaw - before), Math.cos(this.yaw - before));
-    this.cape.update(time, dt, this.capeLift, dt > 0 ? clamp(turned / dt, -14, 14) : 0);
+    // A steady breeze moves the cloth in the portrait
+    const breeze = title ? 0.34 + Math.sin(time * 0.9) * 0.12 + Math.sin(time * 2.3) * 0.05 + spin * 0.8 : 0;
+    for (const d of this.drapes) d.update(time, dt, this.capeLift + breeze, dt > 0 ? clamp(turned / dt, -14, 14) : 0);
+    actorClock.value = time;
 
     this.poseArms(p, r, swing * moving);
-    if (title && p.weaponId === 'scythe') {
-      // Portrait pose: the scythe stands upright beside the hero
-      r.armR!.rotation.set(0, -0.75, 0.8);
-      r.armL!.rotation.set(0, -0.25, -0.75);
-    }
+    if (title) this.portrait(p.weaponId, r, time);
 
     this.uniforms.uFlash.value = clamp(p.hitFlash / 0.22, 0, 1) * 0.75;
-    this.uniforms.uGlow.value = p.guaranteedCritTimer > 0 ? 2.1 + Math.sin(time * 14) * 0.6 : 1;
+    this.uniforms.uGlow.value = p.guaranteedCritTimer > 0 ? 2.1 + Math.sin(time * 14) * 0.6 : 1 + spin * 1.6;
     this.uniforms.uDissolve.value = p.alive ? 0 : clamp(this.uniforms.uDissolve.value + dt * 0.8, 0.05, 1);
+  }
+
+  /** Title stance: weight on one leg, chest turned, weapon presented beside the hero. */
+  private portrait(weapon: WeaponId, r: Rig, time: number): void {
+    const breath = Math.sin(time * 1.6) * 0.02;
+    r.body.rotation.set(0.05, -0.22, 0.03);
+    r.head!.rotation.set(-0.04, 0.12 + Math.sin(time * 0.7) * 0.06, 0.03);
+    r.legR!.rotation.set(-0.13, -0.4, 0.04);
+    r.legL!.rotation.set(0.12, 0.15, 0.12);
+    r.armL!.rotation.set(0.35, 0.95, -0.42 + breath);
+    if (weapon === 'scythe') r.armR!.rotation.set(0, -0.6, 0.8 + breath);
+    else if (weapon === 'katana') r.armR!.rotation.set(0, -0.78, 0.98 + breath);
+    else {
+      r.armR!.rotation.set(0, -0.7, 0.75 + breath);
+      r.armL!.rotation.set(0, 0.75, -0.3 - breath);
+    }
   }
 
   private poseArms(p: PlayerState, r: Rig, walk: number): void {
@@ -485,8 +546,8 @@ export class HeroModel {
 
   dispose(): void {
     this.material.dispose();
-    (this.cape.mesh.material as THREE.Material).dispose();
-    this.cape.dispose();
+    this.cloth.dispose();
+    this.drapes.forEach((d) => d.dispose());
   }
 }
 

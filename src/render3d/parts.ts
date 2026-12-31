@@ -8,7 +8,14 @@ export interface Surface {
   rough?: number;
   /** Emission strength; the surface glows in its own colour. */
   glow?: number;
+  /** Selects a dedicated shading style. */
+  kind?: 'hair' | 'cloth' | 'skin';
 }
+
+const KIND = { none: 0, hair: 1, cloth: 2, skin: 3 } as const;
+
+/** Clock shared by every actor; drives the energy that runs along glowing edges. */
+export const actorClock = { value: 0 };
 
 type V3 = [number, number, number];
 
@@ -25,6 +32,10 @@ export class PartBuilder {
     // `aTrim` marks vertices that take the second surface, for example a gold hem
     const mark = g.attributes.aTrim;
     g.deleteAttribute('aTrim');
+    // `aTint` fades smoothly into the second surface's colour, for example along hair
+    const tint = g.attributes.aTint;
+    g.deleteAttribute('aTint');
+    const mixed = new THREE.Color();
     const c2 = trim && new THREE.Color(trim.color);
     const sc: V3 = typeof scale === 'number' ? [scale, scale, scale] : scale;
     g.applyMatrix4(
@@ -37,17 +48,18 @@ export class PartBuilder {
     const n = g.attributes.position.count;
     const c = new THREE.Color(s.color);
     const col = new Float32Array(n * 3);
-    const mre = new Float32Array(n * 3);
+    const mre = new Float32Array(n * 4);
     for (let i = 0; i < n; i++) {
       const shade = ao ? ao.getX(i) : 1;
       const on = c2 && mark && mark.getX(i) > 0.5;
-      const q = on ? c2 : c;
+      const q = on ? c2 : c2 && tint ? mixed.copy(c).lerp(c2, tint.getX(i)) : c;
       const m = on ? trim! : s;
+      const glow = tint && trim ? (s.glow ?? 0) + ((trim.glow ?? 0) - (s.glow ?? 0)) * tint.getX(i) : (m.glow ?? 0);
       col.set([q.r * shade, q.g * shade, q.b * shade], i * 3);
-      mre.set([m.metal ?? 0, m.rough ?? 0.8, m.glow ?? 0], i * 3);
+      mre.set([m.metal ?? 0, m.rough ?? 0.8, glow, KIND[m.kind ?? 'none']], i * 4);
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.setAttribute('aMre', new THREE.BufferAttribute(mre, 3));
+    g.setAttribute('aMre', new THREE.BufferAttribute(mre, 4));
     this.geos.push(g);
     geo.dispose();
     return this;
@@ -79,6 +91,25 @@ float en(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
              mix(mix(eh(i+vec3(0,0,1)),eh(i+vec3(1,0,1)),f.x),mix(eh(i+vec3(0,1,1)),eh(i+vec3(1,1,1)),f.x),f.y),f.z); }
 `;
 
+/** Gold blood-moon crest, border lines and rays woven into the cape. */
+const EMBLEM_GLSL = /* glsl */ `
+float line(float d, float w){ float a = fwidth(d) + 1e-4; return 1.0 - smoothstep(w - a, w + a, abs(d)); }
+float fillIn(float d){ float a = fwidth(d) + 1e-4; return 1.0 - smoothstep(-a, a, d); }
+float emblem(vec2 c){
+  if (abs(c.x) > 1.5) return 0.0;
+  vec2 p = vec2(c.x*0.29, (c.y - 0.47)*0.98);
+  float len = length(p), a = atan(p.y, p.x);
+  float moon = fillIn(max(len - 0.118, -(length(p - vec2(0.038,-0.03)) - 0.1)));
+  float ring = max(line(len - 0.148, 0.0035), line(len - 0.162, 0.0016));
+  float ray = fillIn(abs(fract(a/6.28318*16.0) - 0.5)*len*0.39 - 0.0075*(1.0 - smoothstep(0.17, 0.225, len)))*step(0.17, len)*step(len, 0.225);
+  float blade = fillIn(max(abs(p.x + p.y*0.0) - 0.0075*smoothstep(0.215, 0.12, p.y), abs(p.y - 0.02) - 0.19));
+  float guard = fillIn(max(abs(p.y + 0.09) - 0.006, abs(p.x) - 0.042));
+  float edge = line(abs(c.x) - 0.83, 0.012)*step(0.06, c.y) + line(c.y - 0.885, 0.006)*step(abs(c.x), 0.83);
+  float swirl = line(sin(c.y*42.0)*0.035 + abs(c.x) - 0.76, 0.012)*step(0.1, c.y)*step(c.y, 0.87);
+  return clamp(max(max(max(moon, ring), max(ray, max(blade, guard))), max(edge, swirl*0.7)), 0.0, 1.0);
+}
+`;
+
 /**
  * Shared PBR actor material. Metalness, roughness and glow come from vertex attributes, and
  * object-space noise adds scratches and wear so flat primitives do not look like plastic.
@@ -102,15 +133,16 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
     side: opt.cloth ? THREE.DoubleSide : THREE.FrontSide,
   });
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, uniforms, { uTime: actorClock });
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 aMre; varying vec3 vMre; varying vec3 vObj;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMre = aMre; vObj = position;');
+      .replace('#include <common>', `#include <common>\nattribute vec4 aMre; varying vec4 vMre; varying vec3 vObj;${opt.cloth ? ' attribute vec2 aCloth; varying vec2 vCloth;' : ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvMre = aMre; vObj = position;${opt.cloth ? ' vCloth = aCloth;' : ''}`);
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vMre; varying vec3 vObj;
+        varying vec4 vMre; varying vec3 vObj; uniform float uTime;
+        ${opt.cloth ? `varying vec2 vCloth; ${EMBLEM_GLSL}` : ''}
         uniform float uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim;
         ${NOISE_GLSL}`,
       )
@@ -123,13 +155,23 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
         if (uDissolve > 0.0) { if (en(vObj*7.0) < uDissolve) discard; }
         diffuseColor.rgb *= ${opt.flat ? '0.78 + wear*0.4' : '0.9 + wear*0.18'};
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb*1.8 + 0.04, scratch*vMre.x*0.6);
+        float metalMask = smoothstep(0.6, 0.8, vMre.x);
+        // Folded-steel grain on metal, a fine weave on cloth
+        float steel = en(vObj*vec3(9.0,13.0,9.0))*6.0;
+        float grain = abs(fract(steel) - 0.5);
+        // Fades out once the pattern gets smaller than a few pixels, so distant armour does not shimmer
+        float damask = (1.0 - smoothstep(0.05, 0.16, grain))*metalMask*(1.0 - smoothstep(0.08, 0.3, fwidth(steel)));
+        diffuseColor.rgb *= 1.0 + damask*0.55;
+        bool isHair = abs(vMre.w-1.0) < 0.5, isCloth = abs(vMre.w-2.0) < 0.5, isSkin = vMre.w > 2.5;
+        float gilt = 0.0;
+        ${opt.cloth ? `gilt = emblem(vCloth); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72,0.36,0.09), gilt);` : ''}
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.45,0.8,0.95), uFrost*(0.45+0.4*wear));`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        'float roughnessFactor = clamp(vMre.y + (wear-0.5)*0.3 - scratch*0.2*vMre.x - uFrost*0.4, 0.08, 1.0);',
+        'float roughnessFactor = clamp(vMre.y + (wear-0.5)*0.3 + damask*0.16 - gilt*0.4 - scratch*0.2*vMre.x - uFrost*0.4, 0.08, 1.0);',
       )
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vMre.x*(1.0-uFrost*0.8);')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = max(vMre.x, gilt*0.9)*(1.0-uFrost*0.8);')
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
@@ -137,18 +179,32 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
       )
       .replace(
         '#include <emissivemap_fragment>',
-        `totalEmissiveRadiance += vColor.rgb*vMre.z*uGlow*0.55;
+        `float flow = en(vObj*vec3(5.0,8.0,6.0) - vec3(uTime*2.2, uTime*0.7, uTime*0.4));
+        flow = vMre.z > 1.0 ? 0.5 + flow*flow*2.0 : 1.0;
+        totalEmissiveRadiance += vColor.rgb*vMre.z*uGlow*0.55*flow + vec3(1.0,0.28,0.08)*gilt*0.14*uGlow;
         if (uDissolve > 0.0) totalEmissiveRadiance += vec3(4.0,1.1,0.25)*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`,
       )
       .replace(
         '#include <opaque_fragment>',
-        `float rimF = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
+        `float facing = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+        float rimF = pow(1.0 - facing, 3.0);
+        float lit = dot(outgoingLight, vec3(0.3,0.5,0.2));
+        if (isHair) {
+          // Soft halo band across the strands
+          float up = dot(normal, normalize((viewMatrix*vec4(0.0,1.0,0.0,0.0)).xyz));
+          float band = exp(-pow((up - 0.38 + (wear-0.5)*0.22)*6.5, 2.0));
+          outgoingLight += (diffuseColor.rgb + 0.12)*band*(0.1 + lit*1.6);
+        } else if (isCloth) {
+          outgoingLight += diffuseColor.rgb*pow(1.0 - facing, 2.2)*(0.3 + lit*4.0);
+        } else if (isSkin) {
+          outgoingLight += diffuseColor.rgb*vec3(0.55,0.16,0.09)*(1.0 - facing)*(0.25 + lit*1.5);
+        }
         outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*rimF*(0.55 + vMre.x*0.7);
         outgoingLight = mix(outgoingLight, uFlashColor*0.95, uFlash);
         #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => (opt.flat ? 'ember-actor-flat' : 'ember-actor');
+  material.customProgramCacheKey = () => (opt.flat ? 'ember-actor-flat' : opt.cloth ? 'ember-actor-cloth' : 'ember-actor');
   return { material, uniforms };
 }
 

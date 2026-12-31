@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { prepareHero } from '../src/render3d/hero';
-import { prepareEnemies } from '../src/render3d/models';
+import { heroJobs } from '../src/render3d/hero';
+import { enemyJobs } from '../src/render3d/models';
 import { Sculpt } from '../src/render3d/sculpt';
 
 const triangles = (geos: Iterable<{ index: { count: number } | null }>) =>
@@ -35,8 +35,8 @@ describe('sculpted characters', () => {
   });
 
   it('builds every hero, enemy and boss part with finite data inside the triangle budget', () => {
-    const hero = new Set(prepareHero());
-    const foes = new Set(prepareEnemies());
+    const hero = new Set(heroJobs().map((job) => job()));
+    const foes = new Set(enemyJobs().map((job) => job()));
     for (const geo of [...hero, ...foes]) {
       for (const name of ['position', 'normal', 'color', 'aMre']) {
         const data = geo.attributes[name].array as ArrayLike<number>;

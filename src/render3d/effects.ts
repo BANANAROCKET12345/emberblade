@@ -306,8 +306,9 @@ export class CombatEffects {
             col = mix(uC, vec3(1.0,0.86,0.5), smoothstep(0.55,0.85,n2)*m*0.8);
             a = m*(0.25+n2*0.9)*uP;
           }
-          float flash = uOn; col = mix(col, vec3(1.0,0.95,0.85), flash*0.5);
-          col *= 1.1 + flash*0.45; a = clamp(a*(1.0+flash*0.5) + flash*0.18, 0.0, 0.8);
+          // The moment it goes off: bright rim, but the middle stays see-through so the hero is never hidden
+          float flash = uOn; col = mix(col, vec3(1.0,0.95,0.85), flash*0.3);
+          col *= 1.1 + flash*0.15; a = clamp(a + flash*0.06, 0.0, mix(0.8, 0.42, flash));
           if (uHard > 0.5) { col = mix(col, vec3(1.0,0.15,0.1), 0.5)*1.3; a = clamp(a*1.45,0.0,1.0); }
           gl_FragColor = vec4(col, a);
         }`,

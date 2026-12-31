@@ -1,4 +1,8 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import zlib from 'node:zlib';
 import net from 'node:net';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -243,6 +247,40 @@ describe('new enemies and rooms', () => {
 });
 
 describe('production server', () => {
+  it('compresses text files when the browser accepts it', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-server-'));
+    const page = '<!doctype html>' + 'blood moon '.repeat(500);
+    fs.mkdirSync(path.join(root, 'dist'));
+    fs.writeFileSync(path.join(root, 'dist', 'index.html'), page);
+    fs.copyFileSync(path.resolve('server.js'), path.join(root, 'server.mjs'));
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const child = spawn(process.execPath, [path.join(root, 'server.mjs')], { env: { ...process.env, PORT: String(port) } });
+    try {
+      await new Promise<void>((res) => child.stdout.once('data', () => res()));
+      const get = (accept: string, method = 'GET') => new Promise<{ headers: http.IncomingHttpHeaders; body: Buffer }>((res, rej) => {
+        http.request({ port, host: '127.0.0.1', path: '/', method, headers: { 'Accept-Encoding': accept } }, (msg) => {
+          const parts: Buffer[] = [];
+          msg.on('data', (d: Buffer) => parts.push(d)).on('end', () => res({ headers: msg.headers, body: Buffer.concat(parts) }));
+        }).on('error', rej).end();
+      });
+      const br = await get('gzip, deflate, br');
+      expect(br.headers['content-encoding']).toBe('br');
+      expect(br.headers.vary).toBe('Accept-Encoding');
+      expect(br.body.length).toBeLessThan(page.length / 5);
+      expect(zlib.brotliDecompressSync(br.body).toString()).toBe(page);
+      const gz = await get('gzip, br;q=0');
+      expect(gz.headers['content-encoding']).toBe('gzip');
+      expect(zlib.gunzipSync(gz.body).toString()).toBe(page);
+      const plain = await get('identity');
+      expect(plain.headers['content-encoding']).toBeUndefined();
+      expect(plain.body.toString()).toBe(page);
+      expect((await get('br', 'HEAD')).body.length).toBe(0);
+    } finally {
+      child.kill();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('answers a malformed request path with 400 and keeps running', async () => {
     const port = 20000 + Math.floor(Math.random() * 20000);
     const child = spawn(process.execPath, [path.resolve('server.js')], { env: { ...process.env, PORT: String(port) } });

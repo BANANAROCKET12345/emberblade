@@ -29,8 +29,10 @@
 40 像素等于 3D 里的 1 个单位，模型默认面向 +X。
 
 角色建模：`sculpt.ts` 是雕刻工具（`sculpt` 融合形体、`lock` 发束/甲片/角、`skirt` 衣摆），`hero.ts` 是主角和披风，
-`models.ts` 是敌人和 Boss，`rig.ts` 负责拼装和缓存。所有模型在加载画面里一次生成，新增角色要能被 `prepareHero` 或
-`prepareEnemies` 覆盖到，否则首次出场会卡顿。`tests/models.test.ts` 会检查三角面预算。
+`models.ts` 是敌人和 Boss，`rig.ts` 负责拼装和缓存。加载时只生成当前武器的主角；其余武器、敌人和 Boss 由
+`prepareInBackground` 在标题页后台逐件生成，新增角色要能被 `heroJobs` 或 `enemyJobs` 覆盖到。着色器在 `warmUp` 里用
+`compileAsync` 并行编译，新增材质变体要让它在那一刻已经在场景里，否则首次绘制会卡顿。
+界面也一样：`paintCombatUi`（`src/main.ts`）在加载画面背后先把战斗 HUD 画一遍，横幅文字要和开局文字一致，否则字体查找会让开局停约 0.5 秒。`tests/models.test.ts` 会检查三角面预算。
 
 ## 容易踩的坑
 
@@ -42,7 +44,7 @@
 
 ## 已知限制
 
-- 首次打开要编译着色器，测试机上约 10 秒，有加载画面；之后有缓存会快很多。
+- 首次打开要编译着色器，测试机上约 5 秒，有加载画面；之后有缓存会快很多。
 - 减少闪光、高对比弹幕只对 3D 渲染器生效。
 - 没有在真手机和真手柄上测过，只用 Chrome 模拟过。
 

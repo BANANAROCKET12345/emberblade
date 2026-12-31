@@ -17,5 +17,7 @@ export interface GameRenderer {
   ingestEvents(events: CombatEvent[], snapshot?: RenderSnapshot): void;
   resetEffects(): void;
   render(snapshot: RenderSnapshot, dt?: number): void;
+  /** Finishes loading work that the title screen does not need. */
+  prepareInBackground?(): void;
   destroy(): void;
 }

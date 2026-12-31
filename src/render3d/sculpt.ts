@@ -245,6 +245,7 @@ export function lock(
 ): THREE.BufferGeometry {
   const { root = 0.65, tip = 0, bulge = 0.35, seg = 12, radial = 8, shade = 1 } = opt;
   const ao: number[] = [];
+  const tint: number[] = [];
   const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p)));
   const pos: number[] = [];
   const idx: number[] = [];
@@ -263,6 +264,7 @@ export function lock(
       const a = (j / radial) * Math.PI * 2;
       const u = Math.cos(a) * width * Math.max(w, 0.001);
       const v = Math.sin(a) * thick * Math.max(w, 0.001);
+      tint.push(Math.max(0, (t - 0.42) / 0.58) ** 1.5);
       ao.push(shade + (1 - shade) * Math.min(1, t * 1.8));
       pos.push(c.x + side.x * u + out.x * v, c.y + side.y * u + out.y * v, c.z + side.z * u + out.z * v);
       if (i < seg) {
@@ -274,6 +276,7 @@ export function lock(
   }
   const base = pos.length / 3;
   ao.push(shade, 1);
+  tint.push(0, 1);
   pos.push(...pts[0], ...pts[pts.length - 1]);
   for (let j = 0; j < radial; j++) {
     const n = (j + 1) % radial;
@@ -282,6 +285,7 @@ export function lock(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('aAo', new THREE.Float32BufferAttribute(ao, 1));
+  geo.setAttribute('aTint', new THREE.Float32BufferAttribute(tint, 1));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   return geo;
