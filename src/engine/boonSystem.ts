@@ -8,6 +8,19 @@ import { getWeaponDef, getWeaponModById } from '../data/weapons';
 import { ElementId, LiveBuildStats, PlayerState } from '../types';
 
 export interface ComputedPlayerStats {
+  // Techniques: boons that change how a move works
+  slashWaveDamage: number;
+  finisherMeteorDamage: number;
+  dashPhantomDamage: number;
+  finisherThunderDamage: number;
+  orbitBladeCount: number;
+  orbitBladeDamage: number;
+  finisherIceDamage: number;
+  killBats: number;
+  batDamage: number;
+  finisherWhirl: boolean;
+  whirlHeal: number;
+
   // Core mobility & defense
   moveSpeed: number;
   maxHp: number;
@@ -206,6 +219,18 @@ export function computePlayerStats(player: PlayerState): ComputedPlayerStats {
   let burrowAftershock = false;
   let burrowShards = 0;
 
+  let slashWaveDamage = 0;
+  let finisherMeteorDamage = 0;
+  let dashPhantomDamage = 0;
+  let finisherThunderDamage = 0;
+  let orbitBladeCount = 0;
+  let orbitBladeDamage = 0;
+  let finisherIceDamage = 0;
+  let killBats = 0;
+  let batDamage = 0;
+  let finisherWhirl = false;
+  let whirlHeal = 0;
+
   let burnApply = 0;
   let burnDpsBonus = 0;
   let burnDeathExplode = false;
@@ -250,6 +275,17 @@ export function computePlayerStats(player: PlayerState): ComputedPlayerStats {
     const bool = (k: string): boolean => effects[k] === true;
 
     moveSpeedBonus += num('moveSpeedBonus');
+    slashWaveDamage += num('slashWaveDamage');
+    finisherMeteorDamage += num('finisherMeteorDamage');
+    dashPhantomDamage += num('dashPhantomDamage');
+    finisherThunderDamage += num('finisherThunderDamage');
+    orbitBladeCount += num('orbitBladeCount');
+    orbitBladeDamage += num('orbitBladeDamage');
+    finisherIceDamage += num('finisherIceDamage');
+    killBats += num('killBats');
+    batDamage += num('batDamage');
+    finisherWhirl = finisherWhirl || bool('finisherWhirl');
+    whirlHeal += num('whirlHeal');
     maxHpBonus += num('maxHpBonus');
     if (num('maxHpMult') > 0) maxHpMult *= num('maxHpMult');
     damageReduction += num('damageReduction');
@@ -420,6 +456,18 @@ export function computePlayerStats(player: PlayerState): ComputedPlayerStats {
   const finalPerfectDodgeCd = Math.max(0.45, 1.2 * Math.max(0.4, 1 - perfectDodgeCooldownReduction));
 
   return {
+    slashWaveDamage,
+    finisherMeteorDamage,
+    dashPhantomDamage,
+    finisherThunderDamage,
+    orbitBladeCount,
+    orbitBladeDamage,
+    finisherIceDamage,
+    killBats,
+    batDamage,
+    finisherWhirl,
+    whirlHeal,
+
     moveSpeed: Math.min(540, weapon.moveSpeed * (1 + moveSpeedBonus)),
     maxHp: finalMaxHp,
     damageTakenMult: finalDamageTakenMult,

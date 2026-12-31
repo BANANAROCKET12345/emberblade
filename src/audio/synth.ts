@@ -901,6 +901,15 @@ export class CombatAudioSynth {
         case 'enemy_die':
           this.playEnemyDie(ev.isBoss);
           break;
+        case 'wall_slam':
+          this.playHit(true, undefined);
+          break;
+        case 'bullet_cut':
+          this.playHit(false, 'frost');
+          break;
+        case 'chest_open':
+          this.playExplosion();
+          break;
         case 'player_hit':
           this.playPlayerHit(ev.blockedByShield);
           break;

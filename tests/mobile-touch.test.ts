@@ -44,7 +44,7 @@ function stepFrames(
 
 function clearRoom(ctrl: GameController): void {
   const ctx = ctrl.getDebugContext();
-  for (let safety = 0; safety < 20; safety++) {
+  for (let safety = 0; safety < 60; safety++) {
     const alive = ctx.enemies.filter((e) => e.alive);
     if (alive.length === 0) {
       const snap = ctrl.getSnapshot();
@@ -53,6 +53,8 @@ function clearRoom(ctrl: GameController): void {
     for (const e of alive) {
       applyDamageToEnemy(ctx, e, e.hp + e.shield + 999);
     }
+    const siege = ctrl.getSnapshot().objective;
+    if (siege.kind === 'survive') siege.timeLeft = 0.001;
     ctrl.tick(1 / 60, touchInput());
   }
 }

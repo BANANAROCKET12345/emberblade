@@ -10,6 +10,7 @@ import {
   HazardZone,
   InputState,
   PALETTE,
+  Phantom,
   Pickup,
   PlayerState,
   PortalDoor,
@@ -71,6 +72,11 @@ export interface CombatContext {
   thermalPulseTimers: Map<number, number>;
   hazardTickCooldowns: Map<string, number>;
 
+  /** Slow motion after the last kill of a room. */
+  killSlowTimer: number;
+  phantom: Phantom | null;
+  orbitAngle: number;
+
   onEnemyDied?: (enemy: EnemyInstance) => void;
 }
 
@@ -91,6 +97,14 @@ const STYLE_RANK_INDEX: Record<StyleRank, number> = {
   S: 4,
   SSS: 5,
 };
+
+/** Hits in a row needed for each combo tier. Higher tiers hit harder and look bigger. */
+export const COMBO_TIERS = [12, 30, 60] as const;
+export const COMBO_TIER_DAMAGE = 0.06;
+
+export function comboTier(comboCount: number): number {
+  return COMBO_TIERS.filter((min) => comboCount >= min).length;
+}
 
 export function createInitialStyle(): StyleState {
   return {
@@ -628,7 +642,38 @@ function handleEnemyDeath(ctx: CombatContext, enemy: EnemyInstance): void {
     defId: enemy.defId,
     isBoss: enemy.isBoss,
     color: enemy.accent,
+    uid: enemy.uid,
+    vx: enemy.hitKnockback.x,
+    vy: enemy.hitKnockback.y,
   });
+  if (enemy.elite || enemy.isBoss) triggerHitstop(ctx, enemy.isBoss ? 0.12 : 0.075);
+
+  // Bat Swarm: hunting bats burst out of every kill
+  if (ctx.stats.killBats > 0) {
+    const flying = ctx.projectiles.filter((pr) => pr.leech).length;
+    for (let i = 0; i < Math.min(ctx.stats.killBats, 12 - flying); i++) {
+      const a = Math.random() * Math.PI * 2;
+      ctx.projectiles.push({
+        id: ctx.nextEntityId++,
+        owner: 'player',
+        x: enemy.x,
+        y: enemy.y,
+        vx: Math.cos(a) * 330,
+        vy: Math.sin(a) * 330,
+        radius: 7,
+        damage: Math.round(ctx.stats.batDamage * ctx.stats.elementalDamageMult),
+        color: PALETTE.crimsonBright,
+        parried: false,
+        homing: true,
+        piercing: false,
+        bouncesLeft: 3,
+        age: 0,
+        maxAge: 2.6,
+        element: 'blood',
+        leech: 1,
+      });
+    }
+  }
 
   // Blood Siphon kill heal
   if (ctx.stats.killHeal > 0) {
@@ -893,6 +938,9 @@ function startDash(ctx: CombatContext, input: InputState): void {
   p.dashTimer = stats.dashDuration;
   p.dashDirX = dx;
   p.dashDirY = dy;
+  if (stats.dashPhantomDamage > 0) {
+    ctx.phantom = { x: p.x, y: p.y, angle: p.aimAngle, timeLeft: 3, duration: 3, swing: 0 };
+  }
   p.iframeTimer = Math.max(p.iframeTimer, 0.22); // Crisp 220ms I-frames
   ctx.dodgeWindowTimer = 0.22;
   ctx.dashTrailTimer = 0;
@@ -1023,6 +1071,124 @@ function startAttackStep(ctx: CombatContext): void {
   ctx.parryGraceTimer = Math.max(ctx.parryGraceTimer, step.active / speed + ctx.stats.parryWindowBonus);
 }
 
+const SLAM_SPEED = 170;
+const SLAM_DAMAGE = 14;
+const ORBIT_RADIUS = 66;
+
+/** Where the orbiting ice blades are right now. */
+export function orbitBladePositions(ctx: CombatContext): Array<{ x: number; y: number }> {
+  const n = Math.min(6, ctx.stats.orbitBladeCount);
+  if (n <= 0 || !ctx.player.alive || ctx.player.burrowState !== 'none') return [];
+  return Array.from({ length: n }, (_, i) => {
+    const a = ctx.orbitAngle + (i / n) * Math.PI * 2;
+    return { x: ctx.player.x + Math.cos(a) * ORBIT_RADIUS, y: ctx.player.y + Math.sin(a) * ORBIT_RADIUS };
+  });
+}
+
+/** Everything technique boons add to one swing. */
+function releaseTechniques(ctx: CombatContext, isFinisher: boolean, stepDamage: number): void {
+  const p = ctx.player;
+  const s = ctx.stats;
+  const angle = ctx.currentSwingAngle;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+
+  if (s.slashWaveDamage > 0) {
+    ctx.projectiles.push({
+      id: ctx.nextEntityId++,
+      owner: 'player',
+      x: p.x + cos * 30,
+      y: p.y + sin * 30,
+      vx: cos * 600,
+      vy: sin * 600,
+      radius: 20,
+      damage: Math.round(s.slashWaveDamage * s.elementalDamageMult * (isFinisher ? 1.5 : 1)),
+      color: PALETTE.emberHot,
+      parried: false,
+      homing: false,
+      piercing: true,
+      bouncesLeft: 0,
+      age: 0,
+      maxAge: 0.55,
+      element: 'ember',
+      wave: true,
+    });
+  }
+
+  const ph = ctx.phantom;
+  if (ph && s.dashPhantomDamage > 0) {
+    const target = findNearestEnemy(ctx.enemies, ph.x, ph.y, 250);
+    if (target) ph.angle = Math.atan2(target.y - ph.y, target.x - ph.x);
+    ph.swing = 0.24;
+    // The echo steps up to its target instead of cutting thin air
+    if (target) {
+      const gap = Math.max(0, Math.hypot(target.x - ph.x, target.y - ph.y) - 62);
+      const to = resolveArenaPosition(ph.x + Math.cos(ph.angle) * gap, ph.y + Math.sin(ph.angle) * gap, p.radius, ctx.arena);
+      ph.x = to.x;
+      ph.y = to.y;
+    }
+    ctx.slashArcs.push({
+      id: ctx.nextEntityId++, x: ph.x, y: ph.y, angle: ph.angle, arcSpan: 2.2, range: 92,
+      color: PALETTE.volt, accent: PALETTE.voltBright, age: 0, duration: 0.2, comboStep: ctx.currentSwingStep,
+      isParryFlash: false, isUltimate: false, weaponId: p.weaponId, element: 'volt',
+    });
+    const dmg = s.dashPhantomDamage * s.elementalDamageMult * Math.min(1.6, 0.7 + stepDamage / 60);
+    for (const e of ctx.enemies.slice()) {
+      if (!e.alive || distSq(ph.x, ph.y, e.x, e.y) > (92 + e.radius) ** 2) continue;
+      const a = Math.atan2(e.y - ph.y, e.x - ph.x);
+      if (Math.abs(angleDiff(a, ph.angle)) > 1.2) continue;
+      applyDamageToEnemy(ctx, e, dmg, { angle: a, knockback: 90, element: 'volt', canTriggerOnHit: false });
+    }
+  }
+
+  if (!isFinisher) return;
+  const strike = (kind: HazardZone['kind'], dist: number, radius: number, delay: number, damage: number, color: string, extra: Partial<HazardZone> = {}): void => {
+    const at = resolveArenaPosition(p.x + cos * dist, p.y + sin * dist, 8, ctx.arena, { ignorePillars: true });
+    ctx.hazards.push({
+      id: ctx.nextEntityId++, kind, x: at.x, y: at.y, radius, angle, length: 0, telegraphDuration: delay,
+      activeDuration: 0.24, age: 0, damage: damage * s.elementalDamageMult, owner: 'player', triggered: false, color, ...extra,
+    });
+  };
+  if (s.finisherMeteorDamage > 0) strike('circle', 118, 92, 0.32, s.finisherMeteorDamage, PALETTE.ember);
+  if (s.finisherThunderDamage > 0) {
+    for (let i = 0; i < 3; i++) strike('lightning_strike', 80 + i * 78, 46, 0.05 + i * 0.09, s.finisherThunderDamage, PALETTE.volt);
+  }
+  if (s.finisherIceDamage > 0) {
+    for (let i = 0; i < 4; i++) strike('frost_ring', 58 + i * 56, 40 + i * 5, 0.04 + i * 0.07, s.finisherIceDamage, PALETTE.frost, { freeze: 0.8 });
+  }
+}
+
+/** Orbiting blades and the dash echo live between swings. */
+export function updateTechniques(ctx: CombatContext, dt: number): void {
+  const ph = ctx.phantom;
+  if (ph) {
+    ph.timeLeft -= dt;
+    ph.swing = Math.max(0, ph.swing - dt);
+    if (ph.timeLeft <= 0) ctx.phantom = null;
+  }
+
+  ctx.orbitAngle = (ctx.orbitAngle + dt * 3.6) % (Math.PI * 2);
+  const blades = orbitBladePositions(ctx);
+  blades.forEach((b, i) => {
+    for (const e of ctx.enemies.slice()) {
+      if (!e.alive || distSq(b.x, b.y, e.x, e.y) > (15 + e.radius) ** 2) continue;
+      const key = `orbit_${e.uid}`;
+      if (ctx.hazardTickCooldowns.has(key)) continue;
+      ctx.hazardTickCooldowns.set(key, 0.45);
+      applyDamageToEnemy(ctx, e, ctx.stats.orbitBladeDamage * ctx.stats.elementalDamageMult, {
+        angle: Math.atan2(e.y - ctx.player.y, e.x - ctx.player.x), knockback: 70, element: 'frost', canTriggerOnHit: false,
+      });
+    }
+    const cut = `cut_${i}`;
+    if (ctx.hazardTickCooldowns.has(cut)) return;
+    const hit = ctx.projectiles.findIndex((pr) => pr.owner === 'enemy' && distSq(b.x, b.y, pr.x, pr.y) < (14 + pr.radius) ** 2);
+    if (hit < 0) return;
+    const [shot] = ctx.projectiles.splice(hit, 1);
+    ctx.hazardTickCooldowns.set(cut, 1.4);
+    ctx.events.push({ type: 'bullet_cut', x: shot.x, y: shot.y });
+  });
+}
+
 function performActiveSlash(ctx: CombatContext, dt: number): void {
   const p = ctx.player;
   const weapon = getWeaponDef(p.weaponId);
@@ -1048,6 +1214,8 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
   const isFinisher = Boolean(step.isFinisher);
   const effectiveRange =
     step.range * stats.meleeRangeMult * (isFinisher ? stats.finisherRangeMult : 1);
+  const whole = Boolean(step.is360) || (isFinisher && stats.finisherWhirl);
+  const tier = comboTier(ctx.style.comboCount);
   const arcColor = stats.primaryElement ? ELEMENT_META[stats.primaryElement].color : weapon.color;
   const arcAccent = stats.primaryElement ? ELEMENT_META[stats.primaryElement].accent : weapon.accent;
 
@@ -1059,7 +1227,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
       x: p.x,
       y: p.y,
       angle: ctx.currentSwingAngle,
-      arcSpan: step.arcSpan,
+      arcSpan: whole ? Math.PI * 2 : step.arcSpan,
       range: effectiveRange,
       color: arcColor,
       accent: arcAccent,
@@ -1070,6 +1238,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
       isUltimate: false,
       weaponId: p.weaponId,
       element: stats.primaryElement,
+      tier,
     });
 
     ctx.events.push({
@@ -1081,6 +1250,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
       weaponId: p.weaponId,
       color: arcColor,
     });
+    releaseTechniques(ctx, isFinisher, step.damage);
 
     pushDecal(
       ctx,
@@ -1119,7 +1289,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
   checkProjectileParry(ctx, step, effectiveRange);
 
   // Check melee enemy hits
-  const halfArc = step.is360 ? Math.PI + 0.1 : step.arcSpan * 0.5 + 0.12;
+  const halfArc = whole ? Math.PI + 0.1 : step.arcSpan * 0.5 + 0.12;
   let consumedPostDash = false;
   let consumedParryBonus = false;
   let consumedGuaranteedCrit = false;
@@ -1133,7 +1303,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
     const dist = Math.hypot(dx, dy);
     if (dist > effectiveRange + enemy.radius) continue;
 
-    if (!step.is360 && dist > enemy.radius + p.radius * 0.5) {
+    if (!whole && dist > enemy.radius + p.radius * 0.5) {
       const aToEnemy = Math.atan2(dy, dx);
       if (Math.abs(angleDiff(aToEnemy, ctx.currentSwingAngle)) > halfArc) {
         continue;
@@ -1156,7 +1326,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
       enemy.y = pulled.y;
     }
 
-    let dmg = step.damage * stats.meleeDamageMult;
+    let dmg = step.damage * stats.meleeDamageMult * (1 + tier * COMBO_TIER_DAMAGE);
     if (isFinisher) {
       dmg *= stats.finisherDamageMult;
     }
@@ -1188,13 +1358,14 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
 
     applyDamageToEnemy(ctx, enemy, dmg, {
       angle: Math.atan2(dy, dx),
-      knockback: step.knockback,
+      knockback: step.knockback * (isFinisher ? 1.35 : 1),
       element: stats.primaryElement,
       isCrit,
       canTriggerOnHit: true,
       hitstop: isCrit ? Math.max(step.hitstop, 0.036) : step.hitstop,
       ultGain: isFinisher ? 8 : 4.5,
     });
+    if (isFinisher && stats.finisherWhirl) healPlayer(p, stats.whirlHeal);
   }
 
   if (consumedPostDash) ctx.postDashBuffTimer = 0;
@@ -1966,7 +2137,8 @@ export function updateProjectiles(ctx: CombatContext, dt: number): void {
         const curAng = Math.atan2(proj.vy, proj.vx);
         const desired = Math.atan2(target.y - proj.y, target.x - proj.x);
         const diff = angleDiff(desired, curAng);
-        const turnRate = proj.parried ? 7.5 : 5.2;
+        // Bats turn tighter as they age, otherwise they circle a close target forever
+        const turnRate = proj.leech ? 7 + proj.age * 14 : proj.parried ? 7.5 : 5.2;
         const nextAng = curAng + Math.max(-turnRate * dt, Math.min(turnRate * dt, diff));
         proj.vx = Math.cos(nextAng) * curSpd;
         proj.vy = Math.sin(nextAng) * curSpd;
@@ -2059,6 +2231,11 @@ export function updateProjectiles(ctx: CombatContext, dt: number): void {
             hitstop: proj.parried ? 0.032 : 0.014,
             ultGain: proj.parried ? 5 : 2,
           });
+          if (proj.leech) healPlayer(p, proj.leech);
+          if (proj.wave && proj.element === 'ember' && enemy.alive) {
+            enemy.burnStacks = Math.min(8, enemy.burnStacks + 1);
+            enemy.burnTimer = 3.5;
+          }
           if (proj.parried && ctx.stats.parryExplosion) {
             triggerExplosion(
               ctx,
@@ -2143,7 +2320,7 @@ export function updateHazards(ctx: CombatContext, dt: number): void {
           if (!enemy.alive) continue;
           if (pointHitsHazard(hz, enemy.x, enemy.y, enemy.radius)) {
             if (!enemy.isBoss) {
-              enemy.frozenTimer = Math.max(enemy.frozenTimer, 1.35);
+              enemy.frozenTimer = Math.max(enemy.frozenTimer, hz.freeze ?? 1.35);
             } else {
               enemy.chillTimer = Math.max(enemy.chillTimer, 2.5);
             }
@@ -2162,8 +2339,15 @@ export function updateHazards(ctx: CombatContext, dt: number): void {
           fromY: Math.max(20, hz.y - 180),
           toX: hz.x,
           toY: hz.y,
-          damage: Math.round(hz.damage),
+          damage: hz.owner === 'player' ? 0 : Math.round(hz.damage),
         });
+        if (hz.owner === 'player') {
+          for (const enemy of ctx.enemies.slice()) {
+            if (!enemy.alive || !pointHitsHazard(hz, enemy.x, enemy.y, enemy.radius)) continue;
+            applyDamageToEnemy(ctx, enemy, hz.damage, { element: 'volt', canTriggerOnHit: false, knockback: 60 });
+          }
+          continue;
+        }
       }
     }
 
@@ -2209,6 +2393,7 @@ export function updateStatusEffects(ctx: CombatContext, dt: number): void {
     if (enemy.frozenTimer > 0) enemy.frozenTimer = Math.max(0, enemy.frozenTimer - dt);
 
     // Decay knockback smoothly
+    if (enemy.slamCooldown) enemy.slamCooldown = Math.max(0, enemy.slamCooldown - dt);
     if (Math.abs(enemy.hitKnockback.x) > 1 || Math.abs(enemy.hitKnockback.y) > 1) {
       const next = resolveArenaPosition(
         enemy.x + enemy.hitKnockback.x * dt,
@@ -2218,6 +2403,20 @@ export function updateStatusEffects(ctx: CombatContext, dt: number): void {
       );
       enemy.x = next.x;
       enemy.y = next.y;
+      const speed = Math.hypot(enemy.hitKnockback.x, enemy.hitKnockback.y);
+      if ((next.hitWall || next.hitPillar) && speed > SLAM_SPEED && !enemy.isBoss && !enemy.slamCooldown) {
+        const angle = Math.atan2(enemy.hitKnockback.y, enemy.hitKnockback.x);
+        enemy.hitKnockback.x *= -0.25;
+        enemy.hitKnockback.y *= -0.25;
+        enemy.slamCooldown = 0.9;
+        enemy.state = 'stunned';
+        enemy.stateTimer = 0;
+        enemy.stateDuration = 0.55;
+        const damage = Math.round(SLAM_DAMAGE * ctx.stats.allDamageMult);
+        ctx.events.push({ type: 'wall_slam', x: enemy.x, y: enemy.y, damage, angle });
+        applyDamageToEnemy(ctx, enemy, damage, { angle: angle + Math.PI, canTriggerOnHit: false, ignoreGuard: true, hitstop: 0.03 });
+        if (!enemy.alive) continue;
+      }
       const damp = Math.pow(0.04, dt);
       enemy.hitKnockback.x *= damp;
       enemy.hitKnockback.y *= damp;
