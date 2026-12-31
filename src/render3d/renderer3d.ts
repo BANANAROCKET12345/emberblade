@@ -3,9 +3,10 @@ import { AimTarget, GameRenderer } from '../render/gameRenderer';
 import { ARENA_HEIGHT, ARENA_WIDTH, CombatEvent, ElementId, EnemyInstance, GameSettings, PALETTE, QualityPreset, RenderSnapshot, Vec2 } from '../types';
 import { BurstOptions, CombatEffects } from './effects';
 import { Environment } from './environment';
-import { HeroModel, prepareHero } from './hero';
-import { createActorMaterial } from './parts';
-import { EnemyModel, prepareEnemies } from './models';
+import { heroJobs, HeroModel } from './hero';
+import { BloodMoon } from './bloodMoon';
+import { createActorMaterial, PartBuilder } from './parts';
+import { enemyJobs, EnemyModel } from './models';
 import { Overlay } from './overlay';
 import { GradeState, PostPipeline, PostQuality } from './post';
 import { clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
@@ -23,7 +24,7 @@ interface TierDef extends PostQuality {
 
 const TIERS: Record<Tier, TierDef> = {
   high: { maxDpr: 1.5, samples: 4, bloom: true, dofTaps: 28, shaftSteps: 18, shaftOcclusion: true, shadow: 2048, lights: 6, reflection: 0.6, texture: 1024, particles: 1100 },
-  medium: { maxDpr: 1.15, samples: 2, bloom: true, dofTaps: 14, shaftSteps: 10, shaftOcclusion: true, shadow: 1024, lights: 4, reflection: 0.4, texture: 512, particles: 700 },
+  medium: { maxDpr: 1.15, samples: 4, bloom: true, dofTaps: 14, shaftSteps: 10, shaftOcclusion: true, shadow: 1024, lights: 4, reflection: 0.4, texture: 512, particles: 700 },
   low: { maxDpr: 0.8, samples: 0, bloom: true, dofTaps: 0, shaftSteps: 6, shaftOcclusion: false, shadow: 1024, lights: 2, reflection: 0, texture: 512, particles: 350 },
 };
 
@@ -67,6 +68,8 @@ export class Renderer3D implements GameRenderer {
   private env!: Environment;
   private fx!: CombatEffects;
   private post!: PostPipeline;
+  private bloodMoon?: BloodMoon;
+  private moonShow = 0;
   private mirrorRT: THREE.WebGLRenderTarget | null = null;
 
   private width = 1;
@@ -99,6 +102,7 @@ export class Renderer3D implements GameRenderer {
   private slowTime = 0;
   private frameAvg = 1 / 60;
   private warmup = 1.5;
+  private destroyed = false;
 
   private readonly grade: GradeState = {
     time: 0, focus: new THREE.Vector3(), blur: 0, flash: new THREE.Color(), flashAmount: 0, edge: new THREE.Color(), edgeAmount: 0,
@@ -208,12 +212,14 @@ export class Renderer3D implements GameRenderer {
       this.fx.dispose();
       this.post.dispose();
       this.mirrorRT?.dispose();
+      this.bloodMoon?.dispose();
     }
     this.env = new Environment(q.texture, Math.min(8, this.gl.capabilities.getMaxAnisotropy()), q.lights);
     this.fx = new CombatEffects(this.env.noise, q.particles);
     this.fx.highContrast = this.settings.highContrastBullets;
     this.post = new PostPipeline(this.gl, this.env.noise, this.env.pillarBoxes, MOON, q);
-    this.scene.add(this.env.root, this.fx.root);
+    this.bloodMoon = new BloodMoon(this.env.noise);
+    this.scene.add(this.env.root, this.fx.root, this.bloodMoon.root);
     this.mirrorRT = q.reflection > 0 ? new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }) : null;
     this.env.floorUniforms.uReflect.value = this.mirrorRT?.texture ?? null;
     this.env.floorUniforms.uReflectOn.value = this.mirrorRT ? 1 : 0;
@@ -302,6 +308,7 @@ export class Renderer3D implements GameRenderer {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.glCanvas.removeEventListener('webglcontextlost', this.handleLost);
     this.resetEffects();
     this.enemies.forEach((m) => m.dispose());
@@ -338,7 +345,7 @@ export class Renderer3D implements GameRenderer {
   private glow(x: number, y: number, color: string, power: number): void {
     this.burstLight.position.set(wx(x), 1.3, wz(y));
     this.burstLight.color.set(color);
-    this.burstLight.intensity = Math.min(32, Math.max(this.burstLight.intensity, power * (this.settings.reduceFlashes ? 0.25 : 0.6)));
+    this.burstLight.intensity = Math.min(18, Math.max(this.burstLight.intensity, power * (this.settings.reduceFlashes ? 0.25 : 0.6)));
   }
 
   private sparks(x: number, y: number, count: number, color: string, speed: [number, number], extra: Partial<BurstOptions> = {}): void {
@@ -532,22 +539,50 @@ export class Renderer3D implements GameRenderer {
 
   // ---------------------------------------------------------------- Frame
 
-  /** Draws every kind of object once while loading; otherwise the first fight stutters. */
-  warmUp(s: RenderSnapshot): void {
+  /**
+   * Compiles every shader while loading; otherwise the first fight stutters. The driver compiles
+   * on its own threads, so the hero is sculpted in the meantime.
+   */
+  async warmUp(s: RenderSnapshot, onProgress: (done: number) => void = () => undefined): Promise<void> {
     this.enterRoom(s, 'warm-up');
-    this.syncActors(s, 0);
     this.updateCamera({ ...s, phase: 'playing' }, 0);
     this.fx.warmUp();
-    // Sculpt all characters now and send them to the graphics card with this first draw
-    const { material } = createActorMaterial();
-    const all = new THREE.Group();
-    for (const geo of [...prepareHero(), ...prepareEnemies()]) {
-      const mesh = new THREE.Mesh(geo, material);
-      mesh.frustumCulled = false;
-      all.add(mesh);
+    // Stand-ins for everything whose shader is needed before its model exists
+    const actor = new PartBuilder().add(new THREE.BoxGeometry(0.01, 0.01, 0.01), { color: '#000000' }).build();
+    const mats: THREE.Material[] = [
+      createActorMaterial().material,
+      createActorMaterial(undefined, { cloth: true }).material,
+      new THREE.MeshDepthMaterial({ side: THREE.BackSide }),
+      new THREE.MeshDepthMaterial({ side: THREE.DoubleSide }),
+    ];
+    const stand = new THREE.Group();
+    for (const mat of mats) {
+      const mesh = new THREE.Mesh(actor, mat);
+      mesh.castShadow = mesh.receiveShadow = true;
+      stand.add(mesh);
     }
-    all.scale.setScalar(0.001);
-    this.scene.add(all);
+    const many = new THREE.InstancedMesh(actor, mats[2], 1);
+    many.setColorAt(0, new THREE.Color());
+    stand.add(many);
+    this.scene.add(stand);
+    this.bloodMoon!.root.visible = true;
+
+    this.gl.setRenderTarget(this.post.sceneRT);
+    const jobs: Promise<unknown>[] = [];
+    for (const see of [true, false]) {
+      this.env.setPillarsTransparent(see);
+      jobs.push(this.gl.compileAsync(this.scene, this.camera));
+    }
+    jobs.push(this.post.compile());
+    const ready = Promise.all(jobs);
+    onProgress(0.55);
+    this.syncActors(s, 0);
+    onProgress(0.7);
+    await ready;
+    onProgress(0.9);
+    // Let the loading bar move before the first draw blocks the page
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
     this.grade.blur = 1;
     for (const see of [true, false]) {
       this.env.setPillarsTransparent(see);
@@ -557,16 +592,30 @@ export class Renderer3D implements GameRenderer {
       this.gl.render(this.scene, this.camera);
       this.post.render(this.camera, this.grade);
     }
-    // Reading a pixel waits for the driver, so compilation really finishes here
+    // Reading a pixel waits for the driver, so nothing is left over for the first real frame
     const px = new Uint8Array(4);
     const gl = this.gl.getContext();
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    all.removeFromParent();
-    material.dispose();
+    stand.removeFromParent();
+    actor.dispose();
+    mats.forEach((m) => m.dispose());
     this.fx.clear();
     this.fade = 0;
     this.roomKey = '';
     this.snapCamera = true;
+  }
+
+  /** Sculpts the other weapons, enemies and bosses behind the title screen, one part per frame. */
+  prepareInBackground(): void {
+    const jobs = [...heroJobs(), ...enemyJobs()];
+    const next = (): void => {
+      if (this.destroyed) return;
+      // Parts that are already cached cost nothing, so keep going until some real time was spent
+      const start = performance.now();
+      while (jobs.length && performance.now() - start < 6) jobs.shift()!();
+      if (jobs.length) window.setTimeout(next, 12);
+    };
+    next();
   }
 
   render(s: RenderSnapshot, dt = 1 / 60): void {
@@ -587,6 +636,7 @@ export class Renderer3D implements GameRenderer {
     this.fx.updateSlashes(s.slashArcs);
     this.fx.update(fxDt);
     this.updateCamera(s, dt);
+    this.titleStage(s, dt);
     this.updateGrade(s, dt);
 
     this.gl.info.reset();
@@ -627,6 +677,7 @@ export class Renderer3D implements GameRenderer {
     const x = wx(p.x);
     const z = wz(p.y);
     this.heroLight.position.set(x + 0.3, 2.1, z + 0.9);
+    this.heroLight.color.set('#ffd9b0');
     this.heroLight.intensity = p.alive ? 5.5 : 0;
     this.stepDist += Math.hypot(x - this.lastX, z - this.lastZ);
     this.lastX = x;
@@ -751,7 +802,7 @@ export class Renderer3D implements GameRenderer {
     let sx = 0;
     let sy = 0;
     if (s.phase === 'title') {
-      if (aspect > 1.2) sx = -0.24;
+      if (aspect > 1.2) sx = this.height < 520 ? -0.29 : -0.24;
       else if (aspect < 0.85) sy = 0.19;
     } else if (aspect < 0.85) {
       // Once the doors open their buttons cover the lower arena, so lift the view above them
@@ -783,6 +834,24 @@ export class Renderer3D implements GameRenderer {
     this.gl.render(this.scene, m);
   }
 
+  /** Portrait lighting: cool key from the front, crimson rim from the moon behind the hero. */
+  private titleStage(s: RenderSnapshot, dt: number): void {
+    const title = s.phase === 'title';
+    this.moonShow = title ? lerp(this.moonShow, 1, damp(3, dt)) : 0;
+    const hero = this.hero.root.position;
+    const portrait = this.width / this.height < 0.85;
+    this.bloodMoon!.update(this.time, this.moonShow, hero, this.camera.position, portrait ? 2.35 : 2.3, portrait ? 1.95 : 2.15);
+    this.scene.environmentIntensity = title ? 0.95 : 0.55;
+    if (!title) return;
+    const back = this.bloodMoon!.root.position;
+    this.burstLight.color.set('#ff2a2a');
+    this.burstLight.position.set(lerp(hero.x, back.x, 0.6) + 0.9, 2.5, lerp(hero.z, back.z, 0.6));
+    this.burstLight.intensity = 26;
+    this.heroLight.color.set('#ffe2c8');
+    this.heroLight.position.set(hero.x - 1.5, 2.5, hero.z + 2.1);
+    this.heroLight.intensity = 13;
+  }
+
   private updateGrade(s: RenderSnapshot, dt: number): void {
     const g = this.grade;
     const p = s.player;
@@ -807,7 +876,7 @@ export class Renderer3D implements GameRenderer {
     g.desaturate = lerp(g.desaturate, s.phase === 'game_over' ? 0.75 : slow * 0.5, damp(9, dt));
     g.aberration = this.settings.reduceFlashes ? 0 : this.aberration + 0.006;
     g.fade = this.fade;
-    g.shaftPower = lerp(g.shaftPower, (s.phase === 'title' ? 1.5 : 1) * (1 - s.eclipseIntensity * 0.4), damp(4, dt));
+    g.shaftPower = lerp(g.shaftPower, (s.phase === 'title' ? 0.32 : 1) * (1 - s.eclipseIntensity * 0.4), damp(4, dt));
     this.moon.intensity = 1.9 - s.eclipseIntensity * 0.9;
     this.hemi.intensity = 1.0;
     if (s.eclipseIntensity > 0) this.moon.color.copy(this.env.look.moon).lerp(new THREE.Color('#ff3040'), clamp(s.eclipseIntensity, 0, 1) * 0.7);

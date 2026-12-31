@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { getBossDef, getEnemyDef } from '../data/enemies';
 import { EnemyArchetypeId, EnemyInstance, PALETTE } from '../types';
 import { ActorUniforms, ball, blade, cone, createActorMaterial, cyl, facet, gem, lathe, PartBuilder, Surface, torus } from './parts';
-import { BRONZE, buildRig, DARK_IRON, glow, IRON, LEATHER, prepareRig, Rig, RigDef, STEEL } from './rig';
+import { BRONZE, buildRig, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, rigJobs, SculptJob, STEEL } from './rig';
 import { bladeOutline, lock, P3, Sculpt, sculpt, skirt } from './sculpt';
 import { clamp, damp, lerp, lerpAngle, wx, wz } from './space';
 
@@ -123,7 +123,7 @@ const ENEMY_RIGS: Record<EnemyArchetypeId, RigDef> = {
   },
   acolyte: {
     body: { at: [0, 0.55, 0], make: (b) => {
-      const robe: Surface = { color: '#a31d32', rough: 0.8 };
+      const robe: Surface = { color: '#a31d32', rough: 0.8, kind: 'cloth' };
       const under: Surface = { color: '#4a1420', rough: 0.85 };
       b.add(skirt([[0.12, 0.34], [0.15, 0.14], [0.22, -0.14], [0.33, -0.46]], { folds: 9, depth: 0.12, seg: 56 }), under, SEAT, SEAT, 1, GOLD);
       b.add(skirt([[0.15, 0.4], [0.19, 0.14], [0.27, -0.12], [0.37, -0.34]], { gap: 1.1, folds: 8, depth: 0.12, seg: 56 }), robe, SEAT, SEAT, 1, GOLD);
@@ -367,7 +367,7 @@ const ENEMY_RIGS: Record<EnemyArchetypeId, RigDef> = {
   },
   wraith: {
     body: { at: [0, 0.75, 0], make: (b) => {
-      const veil: Surface = { color: '#7d1a2c', rough: 0.85 };
+      const veil: Surface = { color: '#7d1a2c', rough: 0.85, kind: 'cloth' };
       const dark: Surface = { color: '#43131d', rough: 0.9 };
       b.add(sculpt((s) => s.egg([0, 0.26, 0], [0.13, 0.18, 0.17]).limb([0, 0.4, -0.14], [0, 0.4, 0.14], 0.065, 0.065).egg([-0.02, 0.05, 0], [0.1, 0.16, 0.12], SEAT, 0.08), 0.028), dark);
       b.add(skirt([[0.15, 0.44], [0.2, 0.18], [0.25, -0.15], [0.3, -0.5]], { gap: 1.3, folds: 9, depth: 0.16, ragged: 0.16, seg: 60 }), veil);
@@ -466,8 +466,8 @@ const twinRig = (core: string, bright: string): RigDef => {
 };
 
 /** Crimson queen's gown and armour colours. */
-const WINE: Surface = { color: '#99162c', rough: 0.62 };
-const WINE_DARK: Surface = { color: '#5a1220', rough: 0.75 };
+const WINE: Surface = { color: '#99162c', rough: 0.62, kind: 'cloth' };
+const WINE_DARK: Surface = { color: '#5a1220', rough: 0.75, kind: 'cloth' };
 const WINE_PLATE: Surface = { color: '#b0283f', metal: 0.7, rough: 0.26 };
 
 const sovereignArm = (m: number) => (b: PartBuilder): void => {
@@ -562,9 +562,9 @@ const BOSS_RIGS: Record<string, RigDef> = {
       }
     } },
     head: { at: [0.03, 1.05, 0], make: (b) => {
-      const skin: Surface = { color: '#e0bfb1', rough: 0.45, glow: 0.05 };
-      const hair: Surface = { color: '#3d0711', rough: 0.36 };
-      const hairLight: Surface = { color: '#80152a', rough: 0.32 };
+      const skin: Surface = { color: '#e0bfb1', rough: 0.45, glow: 0.05, kind: 'skin' };
+      const hair: Surface = { color: '#5c0b1a', rough: 0.36, kind: 'hair' };
+      const hairLight: Surface = { color: '#a81d36', rough: 0.32, kind: 'hair' };
       const skull = new Sculpt(0.05);
       skull.egg([0, 0.08, 0], [0.155, 0.175, 0.145]).egg([0.06, -0.02, 0], [0.095, 0.095, 0.085], SEAT, 0.08).egg([0.105, -0.085, 0], [0.034, 0.03, 0.03], SEAT, 0.06).egg([0.156, 0.02, 0], [0.012, 0.02, 0.01], SEAT, 0.025);
       b.add(skull.mesh(0.018), skin);
@@ -611,8 +611,8 @@ const BOSS_RIGS: Record<string, RigDef> = {
 };
 
 /** Sculpts every enemy and boss; doing this mid-fight would cost a frame. */
-export const prepareEnemies = (): THREE.BufferGeometry[] =>
-  Object.entries({ ...ENEMY_RIGS, ...BOSS_RIGS }).flatMap(([key, def]) => prepareRig(key, def));
+export const enemyJobs = (): SculptJob[] =>
+  Object.entries({ ...ENEMY_RIGS, ...BOSS_RIGS }).flatMap(([key, def]) => rigJobs(key, def));
 
 const HOVERS = new Set<string>(['acolyte', 'obelisk', 'wraith', 'storm_twins', 'crimson_sovereign']);
 const DEATH_TIME = 0.55;

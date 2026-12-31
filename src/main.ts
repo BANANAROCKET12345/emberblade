@@ -22,8 +22,17 @@ import { UIOverlays } from './ui/overlays';
 const PARRY_LOCK_RANGE = 135;
 const ENEMY_LOCK_RANGE = 360;
 
+/** Requested straight away, so the 3D chunk downloads while the rest of the page starts up. */
+const wants3D = new URLSearchParams(window.location.search).get('renderer') !== '2d';
+const renderer3D = wants3D ? import('./render3d/renderer3d') : null;
+renderer3D?.catch(() => undefined);
+
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+function setBootProgress(done: number): void {
+  document.getElementById('boot-bar')?.style.setProperty('transform', `scaleX(${done})`);
 }
 
 /** Prefers the WebGL 2 renderer and falls back to Canvas 2D when it is unavailable. */
@@ -35,21 +44,45 @@ async function createRenderer(
   onLost: () => void,
 ): Promise<GameRenderer> {
   const requested = new URLSearchParams(window.location.search).get('renderer');
-  if (requested !== '2d') {
+  if (renderer3D) {
     try {
-      const { Renderer3D } = await import('./render3d/renderer3d');
+      const { Renderer3D } = await renderer3D;
+      setBootProgress(0.2);
       // Let the loading screen paint before shader compilation blocks the GPU
       await new Promise((resolve) => setTimeout(resolve, 30));
       const renderer = new Renderer3D(canvas, { settings, mobile, force: requested === '3d', onLost });
       document.documentElement.dataset.render = '3d';
       renderer.resize();
-      renderer.warmUp(snapshot);
+      setBootProgress(0.45);
+      await renderer.warmUp(snapshot, setBootProgress);
       return renderer;
     } catch (err) {
       console.info('3D renderer unavailable, using Canvas 2D:', err);
     }
   }
   return new ArenaRenderer(canvas);
+}
+
+/**
+ * Paints the combat HUD once behind the loading screen. The browser compiles its own shaders for
+ * the gradients and glows on first use, which used to freeze the start of the first fight.
+ */
+function paintCombatUi(mobile: boolean): () => void {
+  document.documentElement.dataset.touch = mobile ? 'true' : 'false';
+  const hidden = ['combat-hud', ...(mobile ? ['touch-controls'] : [])]
+    .map((id) => document.getElementById(id))
+    .filter((e): e is HTMLElement => !!e)
+    .flatMap((e) => [e, ...e.querySelectorAll<HTMLElement>('[hidden]')])
+    .filter((e) => e.hidden);
+  const touch = document.getElementById('touch-controls');
+  const banner = document.getElementById('hud-banner-text');
+  if (banner) banner.textContent = '第一幕 · 烬铁地窟 — 血月升起，拔刃开战！';
+  hidden.forEach((e) => (e.hidden = false));
+  touch?.classList.toggle('enabled-for-play', mobile);
+  return () => {
+    hidden.forEach((e) => (e.hidden = true));
+    touch?.classList.remove('enabled-for-play');
+  };
 }
 
 async function bootstrap(): Promise<void> {
@@ -60,10 +93,12 @@ async function bootstrap(): Promise<void> {
 
   const controller = new GameController();
   const initialSettings = controller.getSettings();
+  const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const hideCombatUi = paintCombatUi(coarsePointer);
   let renderer = await createRenderer(
     canvas,
     initialSettings,
-    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches,
+    coarsePointer,
     controller.getSnapshot(),
     () => {
       // The GPU context was lost: carry on in 2D rather than freezing the run
@@ -75,6 +110,7 @@ async function bootstrap(): Promise<void> {
       renderer.resize();
     },
   );
+  hideCombatUi();
   const audio = new CombatAudioSynth(initialSettings);
   renderer.setSettings(initialSettings);
   document.documentElement.dataset.touchLayout = initialSettings.touchLayout ?? 'arc';
@@ -1094,9 +1130,11 @@ async function bootstrap(): Promise<void> {
   // ==================== MAIN LOOP ====================
   syncAll();
   renderer.render(controller.getSnapshot(), 0);
+  setBootProgress(1);
   const boot = document.getElementById('boot-screen');
   boot?.classList.add('done');
-  window.setTimeout(() => boot?.remove(), 600);
+  window.setTimeout(() => boot?.remove(), 400);
+  renderer.prepareInBackground?.();
 
   let lastTime = performance.now();
   let hudRefreshAcc = 0;

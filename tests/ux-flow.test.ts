@@ -274,6 +274,8 @@ describe('EMBERBLADE — UX Flow, Ergonomics, Build Visibility & Onboarding', ()
       }
       ctrl2.tick(1 / 60, makeInput());
     }
+    // Doors are drawn at random and one run in 15 has no elemental one, so pick them here
+    ctx2.doors = (ctrl2 as unknown as { buildPortalDoors(fixed: string[]): typeof ctx2.doors }).buildPortalDoors(['volt', 'blood']);
     const doors2 = ctrl2.getUIState().doors;
     const elementalDoors = doors2.filter((d) =>
       ['ember', 'volt', 'frost', 'blood'].includes(d.rewardType),

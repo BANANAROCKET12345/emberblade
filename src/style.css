@@ -4597,10 +4597,6 @@
       justify-content: flex-start;
     }
 
-    #overlay-title .weapon-card[aria-checked='false'] :is(.weapon-desc, .weapon-stats-grid, .weapon-ult-line) {
-      display: none;
-    }
-
     #overlay-title .title-cta-row,
     #overlay-title .title-controls-strip {
       justify-content: flex-start;
@@ -4665,10 +4661,6 @@
       color: var(--ivory-muted);
     }
 
-    #overlay-title .weapon-card[aria-checked='false'] :is(.weapon-desc, .weapon-stats-grid, .weapon-ult-line) {
-      display: none;
-    }
-
     #overlay-title .title-cta-row {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4706,5 +4698,211 @@
   }
   #overlay-title .title-cta-row .btn {
     padding-inline: 14px;
+  }
+}
+
+@layer responsive {
+  /* Phone landscape title: compact menu on the left, the 3D hero on the right */
+  @media (max-height: 520px) and (orientation: landscape) {
+    :root[data-render='3d'] #overlay-title {
+      justify-content: flex-start;
+      padding: 0 0 0 max(14px, env(safe-area-inset-left));
+      background: linear-gradient(90deg, rgba(12, 9, 9, 0.94) 0%, rgba(12, 9, 9, 0.82) 46%, rgba(12, 9, 9, 0) 72%);
+    }
+
+    :root[data-render='3d'] #overlay-title .title-panel {
+      width: min(500px, 60vw);
+      margin: auto 0;
+      padding: 8px 0;
+      gap: 8px;
+      background: none;
+      border: 0;
+      box-shadow: none;
+    }
+
+    :root[data-render='3d'] #overlay-title :is(.bloodmoon-crest, .title-eyebrow, .title-divider, .title-tagline, .records-strip, .title-controls-strip, .section-label) {
+      display: none;
+    }
+
+    :root[data-render='3d'] #overlay-title .title-hero {
+      align-items: flex-start;
+      text-align: left;
+    }
+
+    :root[data-render='3d'] #overlay-title .title-heading {
+      justify-content: flex-start;
+    }
+
+    :root[data-render='3d'] #overlay-title .weapon-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+
+    :root[data-render='3d'] #overlay-title .weapon-card {
+      padding: 7px 12px;
+      gap: 5px;
+    }
+
+    :root[data-render='3d'] #overlay-title :is(.weapon-name-zh, .weapon-name-en) {
+      display: inline-block;
+      margin-right: 8px;
+    }
+
+    :root[data-render='3d'] #overlay-title .weapon-stats-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    :root[data-render='3d'] #overlay-title .weapon-stat-item {
+      justify-content: flex-start;
+    }
+
+    :root[data-render='3d'] #overlay-title .title-cta-row {
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+      gap: 8px;
+    }
+
+    :root[data-render='3d'] #overlay-title .title-cta-row .btn {
+      padding-inline: 12px;
+      white-space: nowrap;
+    }
+  }
+}
+
+/* Weapon accordion, progress-as-background cards and the stacked build bar */
+@layer overlays {
+  .weapon-more,
+  .weapon-more-in {
+    display: contents;
+  }
+
+  .fill-card {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+  }
+
+  .fill-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    transform: scaleX(var(--fill, 0));
+    transform-origin: left;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fill-color) 30%, transparent));
+    box-shadow: inset -2px 0 0 color-mix(in srgb, var(--fill-color) 75%, transparent);
+    transition: transform 520ms cubic-bezier(0.22, 0.8, 0.3, 1);
+  }
+
+  .fill-card.is-full::before {
+    background: color-mix(in srgb, var(--fill-color) 24%, transparent);
+    box-shadow: none;
+  }
+}
+
+@layer dialogs {
+  .altar-row {
+    flex-shrink: 0;
+    padding-inline: 10px;
+    border-radius: var(--radius-sm);
+  }
+}
+
+@layer hud {
+  .hud-build-bar.stacked:not(:hover, :focus-within) .build-badge:nth-child(n + 7):not(.build-more) {
+    display: none;
+  }
+
+  .hud-build-bar.stacked .build-badge {
+    transition: margin 180ms ease, border-color 140ms ease;
+  }
+
+  .hud-build-bar.stacked:not(:hover, :focus-within) .build-badge + .build-badge {
+    margin-left: -9px;
+  }
+
+  .build-more {
+    color: var(--gold);
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 800;
+  }
+
+  .hud-build-bar.stacked:is(:hover, :focus-within) .build-more {
+    display: none;
+  }
+}
+
+@layer responsive {
+  @media (min-width: 1000px) and (min-height: 600px), (max-width: 860px) and (orientation: portrait) {
+    #overlay-title .weapon-card {
+      gap: 0;
+    }
+
+    #overlay-title .weapon-more {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      visibility: hidden;
+      transition: grid-template-rows 300ms cubic-bezier(0.22, 0.8, 0.3, 1), opacity 110ms ease, visibility 0s 300ms;
+    }
+
+    #overlay-title .weapon-more-in {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    #overlay-title .weapon-more-in::before {
+      content: '';
+      height: 1px;
+    }
+
+    /* The text waits until the card is almost open */
+    #overlay-title .weapon-card[aria-checked='true'] .weapon-more {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      visibility: visible;
+      transition: grid-template-rows 300ms cubic-bezier(0.22, 0.8, 0.3, 1), opacity 200ms ease 170ms, visibility 0s;
+    }
+  }
+}
+@layer responsive {
+  @media (max-height: 520px) and (orientation: landscape) {
+    :root[data-render='3d'] #overlay-title .weapon-card {
+      gap: 0;
+    }
+
+    :root[data-render='3d'] #overlay-title .weapon-more {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      visibility: hidden;
+      transition: grid-template-rows 300ms cubic-bezier(0.22, 0.8, 0.3, 1), opacity 110ms ease, visibility 0s 300ms;
+    }
+
+    :root[data-render='3d'] #overlay-title .weapon-more-in {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    :root[data-render='3d'] #overlay-title .weapon-more-in::before {
+      content: '';
+      height: 1px;
+    }
+
+    /* The text waits until the card is almost open */
+    :root[data-render='3d'] #overlay-title .weapon-card[aria-checked='true'] .weapon-more {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      visibility: visible;
+      transition: grid-template-rows 300ms cubic-bezier(0.22, 0.8, 0.3, 1), opacity 200ms ease 170ms, visibility 0s;
+    }
   }
 }

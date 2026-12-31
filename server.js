@@ -1,6 +1,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,25 +29,67 @@ const MIME_TYPES = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-function sendFile(res, filePath, isIndex = false) {
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt']);
+const brotli = promisify(zlib.brotliCompress);
+const gzip = promisify(zlib.gzip);
+/** Compressed copies, kept in memory: the build never changes while the server runs. */
+const compressed = new Map();
+
+function pickEncoding(header = '') {
+  const accepts = (name) => header.split(',').some((part) => {
+    const [token, ...params] = part.trim().toLowerCase().split(';');
+    return token === name && !params.some((p) => /^\s*q=0(\.0*)?\s*$/.test(p));
+  });
+  return accepts('br') ? 'br' : accepts('gzip') ? 'gzip' : null;
+}
+
+function compress(filePath, encoding, data) {
+  const key = `${encoding}:${filePath}`;
+  let job = compressed.get(key);
+  if (!job) {
+    job = encoding === 'br'
+      ? brotli(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length } })
+      : gzip(data, { level: 9 });
+    job.catch(() => compressed.delete(key));
+    compressed.set(key, job);
+  }
+  return job;
+}
+
+function sendFile(req, res, filePath, isIndex = false) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   const cacheControl = isIndex
     ? 'no-cache, no-store, must-revalidate'
     : 'public, max-age=31536000, immutable';
 
-  fs.readFile(filePath, (err, data) => {
+  fs.readFile(filePath, async (err, data) => {
     if (err) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
       return;
     }
-    res.writeHead(200, {
+    const headers = {
       'Content-Type': contentType,
       'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
-    });
-    res.end(data);
+    };
+    let body = data;
+    if (COMPRESSIBLE.has(ext)) {
+      headers.Vary = 'Accept-Encoding';
+      const encoding = pickEncoding(req.headers['accept-encoding']);
+      if (encoding) {
+        try {
+          body = await compress(filePath, encoding, data);
+          headers['Content-Encoding'] = encoding;
+        } catch {
+          body = data; // Send it uncompressed rather than failing the request
+        }
+      }
+    }
+    headers['Content-Length'] = body.length;
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? undefined : body);
   });
 }
 
@@ -99,13 +143,13 @@ const server = http.createServer((req, res) => {
   fs.stat(candidatePath, (err, stats) => {
     if (!err && stats.isFile()) {
       const isIndex = path.basename(candidatePath) === 'index.html';
-      sendFile(res, candidatePath, isIndex);
+      sendFile(req, res, candidatePath, isIndex);
       return;
     }
 
     // SPA fallback to dist/index.html for non-file routes
     const indexPath = path.join(distDir, 'index.html');
-    sendFile(res, indexPath, true);
+    sendFile(req, res, indexPath, true);
   });
 });
 

@@ -49,6 +49,8 @@ type CodexTab = 'weapons' | 'boons' | 'chaos' | 'bestiary';
 type OnboardingStepKey = 'slashed' | 'dashed' | 'burrowed' | 'parried';
 
 const BURROW_RING_CIRCUMFERENCE = 2 * Math.PI * 14; // r = 14 -> ~87.96
+/** Badges shown in the HUD before the rest collapses into "+N". */
+const MAX_STACKED_BADGES = 6;
 const RESET_CONFIRM_TIMEOUT_MS = 4000;
 
 function el<T extends HTMLElement>(id: string): T {
@@ -153,6 +155,8 @@ export class UIOverlays {
   private readonly hudStyleCombo = el<HTMLElement>('hud-style-combo');
   private readonly hudStyleScore = el<HTMLElement>('hud-style-score');
   private readonly hudStyleFill = el<HTMLElement>('hud-style-fill');
+  private readonly altarFills = new Map<string, string>();
+  private readonly shopFills = new Map<string, string>();
   private readonly hudBuildBar = el<HTMLElement>('hud-build-bar');
   private readonly hudOnboarding = el<HTMLElement>('hud-onboarding');
   private readonly btnOnboardingDismiss = el<HTMLButtonElement>('btn-onboarding-dismiss');
@@ -373,6 +377,18 @@ export class UIOverlays {
     this.armed = null;
   }
 
+  /** Lets a card's background fill grow from where it was, although the card itself was rebuilt. */
+  private animateFills(root: HTMLElement, last: Map<string, string>): void {
+    const cards = [...root.querySelectorAll<HTMLElement>('[data-fill-id]')];
+    const next = cards.map((c) => c.style.getPropertyValue('--fill'));
+    cards.forEach((c) => c.style.setProperty('--fill', last.get(c.dataset.fillId!) ?? '0'));
+    void root.offsetWidth;
+    cards.forEach((c, i) => {
+      c.style.setProperty('--fill', next[i]);
+      last.set(c.dataset.fillId!, next[i]);
+    });
+  }
+
   private renderAltar(state: UIState): void {
     const { ash, upgrades } = state.meta;
     this.altarAsh.textContent = String(ash);
@@ -386,7 +402,7 @@ export class UIOverlays {
       const pips = u.costs.map((_, i) => `<span class="stat-pip${i < rank ? ' filled' : ''}"></span>`).join('');
       const now = rank > 0 ? `当前：${u.format(upgradeValue(upgrades, u.id))}` : '尚未强化';
       return `
-        <div class="altar-row" style="--weapon-color: ${u.accent}">
+        <div class="altar-row fill-card${cost === null ? ' is-full' : ''}" data-fill-id="${u.id}" style="--weapon-color: ${u.accent}; --fill-color: ${u.accent}; --fill: ${rank / u.costs.length}">
           <span class="altar-icon" aria-hidden="true">${u.icon}</span>
           <div class="altar-copy">
             <div class="altar-name">${escapeHtml(u.name)} <span class="stat-pips" aria-label="${rank} / ${u.costs.length} 级">${pips}</span></div>
@@ -398,6 +414,7 @@ export class UIOverlays {
           </button>
         </div>`;
     }).join('');
+    this.animateFills(this.altarList, this.altarFills);
     if (focusedId) this.altarList.querySelector<HTMLElement>(`[data-upgrade="${focusedId}"]`)?.focus();
   }
 
@@ -696,7 +713,13 @@ export class UIOverlays {
     this.titleAsh.textContent = String(state.meta.ash);
 
     const weaponKey = state.selectedWeapon;
-    if (weaponKey !== this.lastWeaponSelectorKey) {
+    if (weaponKey !== this.lastWeaponSelectorKey && this.lastWeaponSelectorKey) {
+      // Same cards, other choice: keep the elements so the open and close can animate
+      this.lastWeaponSelectorKey = weaponKey;
+      this.weaponSelector.querySelectorAll<HTMLElement>('.weapon-card').forEach((card) => {
+        card.setAttribute('aria-checked', String(card.dataset.weapon === weaponKey));
+      });
+    } else if (weaponKey !== this.lastWeaponSelectorKey) {
       this.lastWeaponSelectorKey = weaponKey;
       this.weaponSelector.innerHTML = WEAPON_LIST.map((w) => {
         const selected = w.id === state.selectedWeapon;
@@ -720,6 +743,7 @@ export class UIOverlays {
               </div>
               <span class="weapon-playstyle">${escapeHtml(w.playstyle)}</span>
             </div>
+            <div class="weapon-more"><div class="weapon-more-in">
             <p class="weapon-desc">${escapeHtml(w.description)}</p>
             <div class="weapon-stats-grid">
               <div class="weapon-stat-item"><span>攻速</span><div class="stat-pips">${renderPips(w.statsPreview.speed)}</div></div>
@@ -731,6 +755,7 @@ export class UIOverlays {
               <span>奥义 · ${escapeHtml(w.ultName)}</span>
               <span>HP ${w.maxHp} · 冲刺×${w.maxDashCharges}</span>
             </div>
+            </div></div>
           </button>
         `;
       }).join('');
@@ -1060,7 +1085,10 @@ export class UIOverlays {
     }
 
     this.hudBuildBar.classList.toggle('has-items', badges.length > 0);
-    this.hudBuildBar.innerHTML = badges.join('');
+    // A long build overlaps into one tidy stack; hovering spreads it out again
+    const extra = badges.length - MAX_STACKED_BADGES;
+    this.hudBuildBar.classList.toggle('stacked', extra > 0);
+    this.hudBuildBar.innerHTML = badges.join('') + (extra > 0 ? `<div class="build-badge build-more">+${extra}</div>` : '');
   }
 
   private renderDraft(state: UIState): void {
@@ -1190,9 +1218,10 @@ export class UIOverlays {
         return `
           <button
             type="button"
-            class="shop-offer-card${offer.purchased ? ' purchased' : ''}${unaffordable ? ' is-unaffordable' : ''}"
+            class="shop-offer-card fill-card${offer.purchased ? ' purchased' : ''}${unaffordable ? ' is-unaffordable' : ''}"
             data-offer-id="${escapeHtml(offer.offerId)}"
-            style="--offer-accent: ${offer.accent}"
+            data-fill-id="${escapeHtml(offer.offerId)}"
+            style="--offer-accent: ${offer.accent}; --fill-color: ${offer.accent}; --fill: ${unaffordable ? (gold / offer.price).toFixed(3) : 0}"
             ${offer.purchased || unaffordable ? 'disabled' : ''}
           >
             <div class="shop-offer-head">
@@ -1207,6 +1236,7 @@ export class UIOverlays {
       })
       .join('');
 
+    this.animateFills(this.shopOffers, this.shopFills);
     this.shopOffers.querySelectorAll<HTMLButtonElement>('.shop-offer-card').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.offerId;
