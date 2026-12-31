@@ -16,9 +16,16 @@ type V3 = [number, number, number];
 export class PartBuilder {
   private geos: THREE.BufferGeometry[] = [];
 
-  add(geo: THREE.BufferGeometry, s: Surface, pos: V3 = [0, 0, 0], rot: V3 = [0, 0, 0], scale: V3 | number = 1): this {
-    const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  add(geo: THREE.BufferGeometry, s: Surface, pos: V3 = [0, 0, 0], rot: V3 = [0, 0, 0], scale: V3 | number = 1, trim?: Surface): this {
+    const g = geo.clone();
     g.deleteAttribute('uv');
+    if (!g.index) g.setIndex(Array.from({ length: g.attributes.position.count }, (_, i) => i));
+    const ao = g.attributes.aAo;
+    g.deleteAttribute('aAo');
+    // `aTrim` marks vertices that take the second surface, for example a gold hem
+    const mark = g.attributes.aTrim;
+    g.deleteAttribute('aTrim');
+    const c2 = trim && new THREE.Color(trim.color);
     const sc: V3 = typeof scale === 'number' ? [scale, scale, scale] : scale;
     g.applyMatrix4(
       new THREE.Matrix4().compose(
@@ -32,8 +39,12 @@ export class PartBuilder {
     const col = new Float32Array(n * 3);
     const mre = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
-      col.set([c.r, c.g, c.b], i * 3);
-      mre.set([s.metal ?? 0, s.rough ?? 0.8, s.glow ?? 0], i * 3);
+      const shade = ao ? ao.getX(i) : 1;
+      const on = c2 && mark && mark.getX(i) > 0.5;
+      const q = on ? c2 : c;
+      const m = on ? trim! : s;
+      col.set([q.r * shade, q.g * shade, q.b * shade], i * 3);
+      mre.set([m.metal ?? 0, m.rough ?? 0.8, m.glow ?? 0], i * 3);
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     g.setAttribute('aMre', new THREE.BufferAttribute(mre, 3));
@@ -57,6 +68,8 @@ export interface ActorUniforms {
   uGlow: { value: number };
   uDissolve: { value: number };
   uRim: { value: THREE.Color };
+  /** Flat fill light that keeps dark costumes readable in the darker acts. */
+  uFill: { value: number };
 }
 
 const NOISE_GLSL = /* glsl */ `
@@ -70,19 +83,24 @@ float en(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
  * Shared PBR actor material. Metalness, roughness and glow come from vertex attributes, and
  * object-space noise adds scratches and wear so flat primitives do not look like plastic.
  */
-export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86'): {
+export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', opt: { flat?: boolean; cloth?: boolean; uniforms?: ActorUniforms } = {}): {
   material: THREE.MeshStandardMaterial;
   uniforms: ActorUniforms;
 } {
-  const uniforms: ActorUniforms = {
+  const uniforms: ActorUniforms = opt.uniforms ?? {
     uFlash: { value: 0 },
     uFlashColor: { value: new THREE.Color('#ffffff') },
     uFrost: { value: 0 },
     uGlow: { value: 1 },
     uDissolve: { value: 0 },
     uRim: { value: new THREE.Color(rim) },
+    uFill: { value: 0.04 },
   };
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    flatShading: opt.flat ?? false,
+    side: opt.cloth ? THREE.DoubleSide : THREE.FrontSide,
+  });
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -93,16 +111,17 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86'):
         '#include <common>',
         `#include <common>
         varying vec3 vMre; varying vec3 vObj;
-        uniform float uFlash, uFrost, uGlow, uDissolve; uniform vec3 uFlashColor, uRim;
+        uniform float uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim;
         ${NOISE_GLSL}`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         float wear = en(vObj*9.0);
+        const float flatWear = ${opt.flat ? '0.28' : '0.05'};
         float scratch = smoothstep(0.72, 0.9, en(vec3(vObj.x*6.0, vObj.y*46.0, vObj.z*6.0)));
         if (uDissolve > 0.0) { if (en(vObj*7.0) < uDissolve) discard; }
-        diffuseColor.rgb *= 0.78 + wear*0.4;
+        diffuseColor.rgb *= ${opt.flat ? '0.78 + wear*0.4' : '0.9 + wear*0.18'};
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb*1.8 + 0.04, scratch*vMre.x*0.6);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.45,0.8,0.95), uFrost*(0.45+0.4*wear));`,
       )
@@ -114,7 +133,7 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86'):
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        normal = normalize(normal + (vec3(en(vObj*22.0), en(vObj*22.0+7.0), en(vObj*22.0+13.0)) - 0.5)*0.28);`,
+        normal = normalize(normal + (vec3(en(vObj*22.0), en(vObj*22.0+7.0), en(vObj*22.0+13.0)) - 0.5)*(flatWear + vMre.x*0.1));`,
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -124,12 +143,12 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86'):
       .replace(
         '#include <opaque_fragment>',
         `float rimF = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
-        outgoingLight = outgoingLight*1.45 + uRim*rimF*1.25;
+        outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*rimF*(0.55 + vMre.x*0.7);
         outgoingLight = mix(outgoingLight, uFlashColor*0.95, uFlash);
         #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => 'ember-actor';
+  material.customProgramCacheKey = () => (opt.flat ? 'ember-actor-flat' : 'ember-actor');
   return { material, uniforms };
 }
 
@@ -144,13 +163,25 @@ export const rock = (r: number, detail = 0) => new THREE.DodecahedronGeometry(r,
 export const torus = (r: number, t: number, arc = Math.PI * 2, seg = 24) =>
   new THREE.TorusGeometry(r, t, 6, seg, arc);
 
+/** Turned shape from [radius, height] pairs. */
+export const lathe = (pts: Array<[number, number]>, seg = 28) =>
+  new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), seg);
+
+/** Gives every face its own normal, for shapes that should look cut like a gem. */
+export function facet(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = geo.toNonIndexed();
+  g.computeVertexNormals();
+  geo.dispose();
+  return g;
+}
+
 /** Flat blade cut from a 2D outline (x = length, y = width), bevelled so edges catch light. */
-export function blade(points: Array<[number, number]>, thickness = 0.04): THREE.BufferGeometry {
+export function blade(points: Array<[number, number]>, thickness = 0.04, bevel = thickness * 0.6): THREE.BufferGeometry {
   const shape = new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
   const g = new THREE.ExtrudeGeometry(shape, {
     depth: thickness,
     bevelEnabled: true,
-    bevelSize: thickness * 0.6,
+    bevelSize: bevel,
     bevelThickness: thickness * 0.5,
     bevelSegments: 1,
     curveSegments: 6,

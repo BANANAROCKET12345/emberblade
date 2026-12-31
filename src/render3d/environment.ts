@@ -57,7 +57,7 @@ export class Environment {
   private readonly maps: StoneMaps;
   private readonly floorMat: THREE.MeshStandardMaterial;
   private readonly wallMat: THREE.MeshStandardMaterial;
-  private readonly propMat = createActorMaterial('#46535f');
+  private readonly propMat = createActorMaterial('#46535f', { flat: true });
   private readonly flameMat: THREE.ShaderMaterial;
   private readonly portalMats: THREE.ShaderMaterial[] = [];
   private readonly brazierLights: THREE.PointLight[];

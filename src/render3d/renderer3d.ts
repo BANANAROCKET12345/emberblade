@@ -3,7 +3,9 @@ import { AimTarget, GameRenderer } from '../render/gameRenderer';
 import { ARENA_HEIGHT, ARENA_WIDTH, CombatEvent, ElementId, EnemyInstance, GameSettings, PALETTE, QualityPreset, RenderSnapshot, Vec2 } from '../types';
 import { BurstOptions, CombatEffects } from './effects';
 import { Environment } from './environment';
-import { EnemyModel, HeroModel } from './models';
+import { HeroModel, prepareHero } from './hero';
+import { createActorMaterial } from './parts';
+import { EnemyModel, prepareEnemies } from './models';
 import { Overlay } from './overlay';
 import { GradeState, PostPipeline, PostQuality } from './post';
 import { clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
@@ -536,6 +538,16 @@ export class Renderer3D implements GameRenderer {
     this.syncActors(s, 0);
     this.updateCamera({ ...s, phase: 'playing' }, 0);
     this.fx.warmUp();
+    // Sculpt all characters now and send them to the graphics card with this first draw
+    const { material } = createActorMaterial();
+    const all = new THREE.Group();
+    for (const geo of [...prepareHero(), ...prepareEnemies()]) {
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.frustumCulled = false;
+      all.add(mesh);
+    }
+    all.scale.setScalar(0.001);
+    this.scene.add(all);
     this.grade.blur = 1;
     for (const see of [true, false]) {
       this.env.setPillarsTransparent(see);
@@ -549,6 +561,8 @@ export class Renderer3D implements GameRenderer {
     const px = new Uint8Array(4);
     const gl = this.gl.getContext();
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    all.removeFromParent();
+    material.dispose();
     this.fx.clear();
     this.fade = 0;
     this.roomKey = '';
@@ -696,9 +710,9 @@ export class Renderer3D implements GameRenderer {
     if (s.phase === 'title') {
       // Hero portrait: low lens, slow orbit, the hero left clear of the menu
       const a = Math.sin(this.time * 0.12) * (this.calmMotion ? 0 : 0.22) + 0.12;
-      const dist = aspect < 1 ? 9.5 : 7.6;
-      target.set(hx, aspect < 1 ? 0.4 : 1.15, hz);
-      offset.set(Math.sin(a) * dist, 2.3, Math.cos(a) * dist);
+      const dist = aspect < 1 ? 9.2 : 6.2;
+      target.set(hx, aspect < 1 ? 0.75 : 1.15, hz);
+      offset.set(Math.sin(a) * dist, 1.7, Math.cos(a) * dist);
       rate = 2.5;
     } else {
       let dist = this.fitDistance(aspect);
