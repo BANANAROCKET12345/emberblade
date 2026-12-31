@@ -505,7 +505,7 @@ export class Renderer3D implements GameRenderer {
         this.debris(ev.x + Math.cos(ev.angle) * 16, ev.y + Math.sin(ev.angle) * 16, 16, '#6b5a4e', [2, 6], { angle: ev.angle + Math.PI, spread: 1.1, lift: 4 });
         this.smoke(ev.x, ev.y, 5, [0.8, 2.4]);
         this.fx.addRing(ev.x, ev.y, 46, PALETTE.ivory, 0.24);
-        this.text(ev.x, ev.y, '撞墙', PALETTE.ivory, 19, true, 0.7);
+        this.text(ev.x, ev.y - 26, '撞墙', PALETTE.ivory, 19, true, 0.7);
         break;
       case 'bullet_cut':
         this.sparks(ev.x, ev.y, 10, PALETTE.frostBright, [2, 7]);
@@ -556,7 +556,6 @@ export class Renderer3D implements GameRenderer {
         break;
       case 'room_clear':
         this.edge(PALETTE.gold, 0.3);
-        this.text(480, 230, '试炼清空 · 传送门开启', PALETTE.gold, 26, true, 1.6, 1);
         break;
       case 'door_enter':
         this.fade = 1;

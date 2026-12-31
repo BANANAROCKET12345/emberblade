@@ -34,7 +34,21 @@
 `compileAsync` 并行编译，新增材质变体要让它在那一刻已经在场景里，否则首次绘制会卡顿。
 界面也一样：`paintCombatUi`（`src/main.ts`）在加载画面背后先把战斗 HUD 和触屏按钮的各种状态（按下、弹反、冷却、奥义就绪）画一遍；新增按钮状态要加进 `TOUCH_LOOKS`。`tests/models.test.ts` 会检查三角面预算。
 
+## 界面
+
+- `src/ui.css`（`skin` 层，优先级最高）是外观：图标、鎏金边框、战斗 HUD、塔罗卡牌、按钮；`src/style.css` 只剩弹窗和触屏的布局。
+- 图标都在 `src/ui/icons.ts`，页面用 `<i data-icon="名字">`，画布用 `drawIcon`。不要用表情符号，测试会拦。
+- 标题字体是裁剪过的，只含用到的字。改了界面或数据里的文字后，如果 `tests/fonts-icons.test.ts` 失败，运行
+  `node scripts/font-charset.mjs > src/fonts/charset.txt`，再用 fontTools 按这份字表重新裁剪 Noto Serif SC（字重 900）成 `ember-serif.woff2`。
+
+## 房间与平衡
+
+- `src/data/rooms.ts` 的 `planRoom` 决定目标、波次和敌人组合；第一幕第一间固定，方便新手。
+- 血量和伤害倍率在 `src/data/enemies.ts`。旧版自动试玩一局只有约 1.4 分钟且从不阵亡，现在约 2.7 分钟；真人会更久，数值还需要真人试玩来校准。
+
 ## 容易踩的坑
+
+- 卡牌选中动画只能用位移和透明度：`filter` 和缩放会让第一次选牌停约 0.5 秒。
 
 - 新特效要加进 `effects.ts` 的 `warmUp()`，否则第一次出现时会卡顿。
 - 地面在图层 1，镜像相机看不到它；不该出现在倒影里的东西也放图层 1。

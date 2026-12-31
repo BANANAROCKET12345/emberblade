@@ -1,4 +1,5 @@
 import { EnemyInstance, PALETTE, RenderSnapshot, Vec2 } from '../types';
+import { drawIcon } from '../ui/icons';
 import { AimTarget } from '../render/gameRenderer';
 import { clamp } from './space';
 
@@ -17,7 +18,7 @@ interface FloatText {
   bold: boolean;
 }
 
-const FONT = '"Cinzel", "Noto Sans SC", system-ui, sans-serif';
+const FONT = '"Ember Num", "Ember Serif", "Noto Serif SC", "Songti SC", serif';
 
 /** Crisp 2D layer above the 3D view: numbers, health bars, crosshair and hints. */
 export class Overlay {
@@ -62,6 +63,7 @@ export class Overlay {
     for (const e of s.enemies) if (e.alive && !e.isBoss) this.enemyBar(e, project(e.x, e.y, heightOf(e)), k);
     this.playerTicks(s, project, k);
     this.doorLabels(s, project, k);
+    this.chestLabel(s, project, k);
     this.hints(s, dt, w, project, k);
 
     this.texts = this.texts.filter((t) => (t.age += dt) < t.life);
@@ -85,6 +87,10 @@ export class Overlay {
   }
 
   private enemyBar(e: EnemyInstance, p: Vec2, k: number): void {
+    if (e.bounty) {
+      const bob = Math.sin(performance.now() / 180) * 2 * k;
+      drawIcon(this.ctx, 'target', p.x, p.y - 30 * k + bob, 36 * k, PALETTE.gold);
+    }
     if (e.hp >= e.maxHp && e.shield <= 0 && !e.elite && e.burnStacks + e.bleedStacks === 0) return;
     const g = this.ctx;
     const w = (e.elite ? 54 : 40) * k;
@@ -127,10 +133,10 @@ export class Overlay {
     for (const d of s.doors) {
       if (d.openProgress < 0.4) continue;
       const p = project(d.x + d.width / 2, d.y + d.height, 0);
-      const text = `${d.icon} ${d.label}${this.mobile ? '' : d.side === 'left' ? ' [1]' : ' [2]'}`;
+      const text = d.label;
       g.globalAlpha = clamp((d.openProgress - 0.4) * 2, 0, 1);
       g.font = `700 ${(13 * k).toFixed(1)}px ${FONT}`;
-      const w = g.measureText(text).width + 20 * k;
+      const w = g.measureText(text).width + 46 * k;
       const h = 25 * k;
       const y = p.y + h * 0.9;
       g.fillStyle = 'rgba(12,8,8,0.86)';
@@ -139,9 +145,22 @@ export class Overlay {
       g.strokeStyle = d.accent;
       g.strokeRect(p.x - w / 2, y - h / 2, w, h);
       g.fillStyle = PALETTE.ivory;
-      g.fillText(text, p.x, y + 0.5);
+      g.fillText(text, p.x + 11 * k, y + 0.5);
+      drawIcon(g, d.icon, p.x - w / 2 + 16 * k, y, 16 * k, d.accent);
     }
     g.globalAlpha = 1;
+  }
+
+  private chestLabel(s: RenderSnapshot, project: Project, k: number): void {
+    if (s.chest?.state !== 'ready' || !s.doorsOpen) return;
+    const g = this.ctx;
+    const p = project(s.chest.x, s.chest.y, 1.9);
+    g.font = `700 ${(15 * k).toFixed(1)}px ${FONT}`;
+    g.lineWidth = 3.4 * k;
+    g.strokeStyle = 'rgba(8,5,5,0.9)';
+    g.strokeText('斩开：迎战伏兵，多得一份神佑', p.x, p.y);
+    g.fillStyle = PALETTE.emeraldBright;
+    g.fillText('斩开：迎战伏兵，多得一份神佑', p.x, p.y);
   }
 
   private hints(s: RenderSnapshot, dt: number, w: number, project: Project, k: number): void {
@@ -149,19 +168,19 @@ export class Overlay {
     this.hintAlpha += ((on ? 1 : 0) - this.hintAlpha) * Math.min(1, dt * 4.5);
     if (this.hintAlpha < 0.02) return;
     const lines = this.mobile
-      ? ['左摇杆移动 · 右侧按键斩击 / 潜地 / 闪避', '挥斩血红弹幕触发 3× 弹反']
-      : ['WASD 移动 · 左键斩击弹反 · 右键潜地破土 · SPACE 冲刺 · Q 奥义', '挥斩击中血红弹幕触发 3× 弹反 · 清场后步入上方传送门'];
+      ? ['左摇杆移动 · 右侧按键斩击 / 潜地 / 闪避', '挥斩血红弹幕，三倍伤害弹回去']
+      : ['WASD 移动 · 左键斩击弹反 · 右键潜地破土 · 空格冲刺 · Q 奥义', '挥斩血红弹幕，三倍伤害弹回去 · 清场后步入上方传送门'];
     const g = this.ctx;
     const base = project(480, 500, 0);
     lines.forEach((t, i) => {
       g.globalAlpha = this.hintAlpha * (i ? 0.7 : 0.88);
-      g.font = `600 ${((this.mobile ? 15 : 13.5) * k).toFixed(1)}px ${FONT}`;
+      g.font = `600 ${((this.mobile ? 21 : 14.5) * k).toFixed(1)}px ${FONT}`;
       const x = this.mobile ? w / 2 : base.x;
       g.lineWidth = 3;
       g.strokeStyle = 'rgba(8,5,5,0.8)';
-      g.strokeText(t, x, base.y + i * 21 * k);
+      g.strokeText(t, x, base.y + i * (this.mobile ? 28 : 22) * k);
       g.fillStyle = i ? PALETTE.gold : PALETTE.ivory;
-      g.fillText(t, x, base.y + i * 21 * k);
+      g.fillText(t, x, base.y + i * (this.mobile ? 28 : 22) * k);
     });
     g.globalAlpha = 1;
   }

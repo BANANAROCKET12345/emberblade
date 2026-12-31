@@ -3,7 +3,7 @@ import { CursedChest, PALETTE } from '../types';
 import { createActorMaterial, PartBuilder, Surface } from './parts';
 import { damp, lerp, wx, wz } from './space';
 
-const WOOD: Surface = { color: '#2b1a17', rough: 0.72 };
+const WOOD: Surface = { color: '#5a2f24', rough: 0.72 };
 const IRON: Surface = { color: '#4a4340', metal: 0.9, rough: 0.42 };
 const GOLD: Surface = { color: '#d9a441', metal: 0.95, rough: 0.28 };
 const CURSE: Surface = { color: PALETTE.emerald, glow: 4.5 };
@@ -21,7 +21,7 @@ export class ChestModel {
     const { material, uniforms } = createActorMaterial('#5fd6a4');
     this.material = material;
     this.glow = uniforms.uGlow;
-    uniforms.uFill.value = 0.16;
+    uniforms.uFill.value = 0.5;
     const box = new PartBuilder();
     box.add(new THREE.BoxGeometry(1.5, 0.62, 0.95, 2, 2, 2), WOOD, [0, 0.4, 0]);
     box.add(new THREE.BoxGeometry(1.3, 0.05, 0.75), CURSE, [0, 0.7, 0]);

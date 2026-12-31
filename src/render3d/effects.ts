@@ -540,11 +540,12 @@ export class CombatEffects {
       else tmpColor.lerp(new THREE.Color('#ffffff'), 0.6).multiplyScalar(1.6);
       this.shotCore.setColorAt(i, tmpColor);
       tmpColor.set(this.highContrast && enemy ? '#ff2a1a' : p.color);
-      tmpScale.setScalar(r * (enemy ? 5.2 : 6.5) * pulse);
+      // A sword wave is wide: its crescent carries the light, so the halo stays small
+      tmpScale.setScalar(r * (p.wave ? 1.3 : enemy ? 5.2 : 6.5) * pulse);
       this.shotHalo.setMatrixAt(i, tmpMat.compose(tmpPos, tmpQuat.identity(), tmpScale));
       this.shotHalo.setColorAt(i, tmpColor.multiplyScalar(1.5));
       tmpPos.y = 0.035;
-      tmpScale.set(r * 7, 1, r * 7);
+      tmpScale.set(r * (p.wave ? 2.6 : 7), 1, r * (p.wave ? 2.6 : 7));
       this.shotFloor.setMatrixAt(i, tmpMat.compose(tmpPos, tmpQuat, tmpScale));
       this.shotFloor.setColorAt(i, tmpColor.multiplyScalar(0.55));
       if (emit) this.sparks.burst({ x: wx(p.x), y, z: wz(p.y), count: p.parried ? 2 : 1, color: p.color, speed: [0.1, 0.6], size: [0.09, 0.17], life: [0.15, 0.32], lift: 0.3, gravity: 0.5, power: 0.8 });

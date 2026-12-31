@@ -440,7 +440,7 @@ export class GameController {
 
     this.enterRoom(1, 1, false);
     this.phase = 'playing';
-    this.setBanner('第一幕 · 烬铁地窟 — 血月升起，拔刃开战！', PALETTE.crimson, 2.8);
+    this.setBanner('第一幕 · 烬铁地窟', PALETTE.crimson, 2.8);
     this.uiDirty = true;
     return this.getUIState();
   }
@@ -747,7 +747,7 @@ export class GameController {
       );
       this.ctx.enemies.push(...bosses);
       this.discoverCodex({ bosses: [bossDef.id] });
-      this.setBanner(`首领现身 · ${bossDef.name} (${bossDef.nameEn})`, bossDef.accent, 3.0);
+      this.setBanner(`首领现身 · ${bossDef.name}`, bossDef.accent, 3.0);
     } else {
       this.totalWaves = this.plan.waves.length;
       this.spawnWave(0);
@@ -833,7 +833,7 @@ export class GameController {
 
   private placeChest(state: CursedChest['state']): void {
     if (this.objective.kind !== 'cursed') return;
-    const at = resolveArenaPosition(480, 330, 30, this.ctx.arena);
+    const at = resolveArenaPosition(480, 330, 62, this.ctx.arena);
     this.chest = { x: at.x, y: at.y, state };
   }
 
@@ -1051,7 +1051,7 @@ export class GameController {
     this.ctx.doorsOpen = true;
     this.persistRunState();
     this.setBanner(
-      this.chest ? '房间清空！可斩开诅咒宝箱，或直接踏入传送门' : '房间清空！踏入上方传送门选择下一份奖励',
+      this.chest ? '肃清！斩开诅咒宝箱，或踏入传送门' : '房间肃清 · 选择前路',
       PALETTE.gold,
       3.2,
     );
@@ -1243,7 +1243,7 @@ export class GameController {
         kind: 'duo',
         name: duo.name,
         nameEn: duo.nameEn,
-        subtitle: '传奇双重神佑 · DUO BOON',
+        subtitle: '双重神佑',
         description: duo.description,
         rarity: 'duo',
         elements: duo.elements,
@@ -1298,7 +1298,7 @@ export class GameController {
     this.draftState = {
       kind: 'boon',
       title: `${meta.name}神佑 · ${meta.patron}`,
-      subtitle: '择一赐福，铸就元素协同流派',
+      subtitle: '选择一份赐福',
       accent: meta.color,
       options,
       rerollCost,
@@ -1320,7 +1320,7 @@ export class GameController {
       kind: 'chaos',
       name: c.name,
       nameEn: c.nameEn,
-      subtitle: '混沌整活契约 · 高风险质变',
+      subtitle: '混沌契约',
       description: c.upside,
       downside: c.downside,
       rarity: 'chaos',
@@ -1333,8 +1333,8 @@ export class GameController {
     const rerollCost = 20 + this.draftRerollCount * 15;
     this.draftState = {
       kind: 'chaos',
-      title: '混沌整活契约 · CHAOS ALTAR',
-      subtitle: '拥抱疯狂规则质变，以代价换取逆天爽感',
+      title: '混沌契约',
+      subtitle: '强大的力量，都有代价',
       accent: PALETTE.emerald,
       options,
       rerollCost,
@@ -1369,7 +1369,7 @@ export class GameController {
     this.draftState = {
       kind: 'forge',
       title: `灰烬铁砧 · ${weapon.name}改造`,
-      subtitle: '铭刻武器核心锻造，彻底重塑你的出招手感',
+      subtitle: '选择一项武器改造',
       accent: PALETTE.gold,
       options,
       rerollCost,
@@ -1531,7 +1531,7 @@ export class GameController {
 
     const rerollCost = 18 + this.shopRerollCount * 12;
     this.shopState = {
-      title: '黑市秘商 · ASH MARKET',
+      title: '黑市秘商',
       subtitle: '以血战金币换取强力圣物、锻造与生命补给',
       offers,
       rerollCost,
