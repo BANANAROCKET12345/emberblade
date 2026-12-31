@@ -780,8 +780,10 @@
   .hud-banner {
     position: absolute;
     top: 78px;
-    left: 50%;
-    transform: translateX(-50%);
+    /* Not translateX(-50%): that can land on half a pixel, where text needs a shader of its own */
+    inset-inline: 0;
+    width: fit-content;
+    margin-inline: auto;
     padding: 7px 20px;
     border-radius: 999px;
     background: linear-gradient(90deg, rgba(17, 14, 14, 0.2), rgba(17, 14, 14, 0.92) 20%, rgba(17, 14, 14, 0.92) 80%, rgba(17, 14, 14, 0.2));
@@ -2098,8 +2100,7 @@
   }
 
   dialog.game-dialog::backdrop {
-    background: rgba(10, 7, 7, 0.78);
-    backdrop-filter: blur(6px);
+    background: rgba(10, 7, 7, 0.86);
     overflow: hidden;
     overscroll-behavior: contain;
   }
@@ -2687,12 +2688,9 @@
     -webkit-user-select: none;
     -webkit-touch-callout: none;
     -webkit-tap-highlight-color: transparent;
-    transition:
-      transform 65ms ease-out,
-      opacity 120ms ease,
-      border-color 120ms ease,
-      box-shadow 120ms ease,
-      background 120ms ease;
+    /* No transition: a press must answer at once, and a moving button needs shaders that the
+       browser only compiles on the first tap, which froze the first fight for 0.2-0.3 s */
+    transition: none;
   }
 
   .touch-btn:active,
@@ -4771,6 +4769,14 @@
 
 /* Weapon accordion, progress-as-background cards and the stacked build bar */
 @layer overlays {
+  /* Fixed-size gradient: one that stretches with the opening card makes the browser compile a new shader */
+  .weapon-card {
+    background: linear-gradient(180deg, rgba(38, 30, 28, 0.75), rgba(20, 16, 15, 0.92)) 0 0 / 100% 150px no-repeat rgba(20, 16, 15, 0.6);
+  }
+
+  .weapon-card[aria-checked='true'] {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--weapon-color, var(--crimson)) 16%, #261e1c), rgba(17, 14, 14, 0.96)) 0 0 / 100% 150px no-repeat rgba(17, 14, 14, 0.9);
+  }
   .weapon-more,
   .weapon-more-in {
     display: contents;

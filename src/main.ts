@@ -63,6 +63,31 @@ async function createRenderer(
   return new ArenaRenderer(canvas);
 }
 
+/** Every look the touch pad can take during a fight, one row per throwaway copy of it. */
+const TOUCH_LOOKS: Record<string, string>[] = [
+  { '.touch-btn': 'pressed', '.touch-joystick-zone': 'active' },
+  { '.touch-btn-attack': 'parry-window', '.touch-btn-dash': 'cooldown', '.touch-btn-burrow': 'burrowing', '.touch-btn-ult': 'ready' },
+  { '.touch-btn-attack': 'parry-window pressed', '.touch-btn-burrow': 'cooldown', '.touch-btn-ult': 'ready pressed' },
+];
+
+function touchPadCopies(touch: HTMLElement): HTMLElement[] {
+  return TOUCH_LOOKS.map((look) => {
+    const copy = touch.cloneNode(true) as HTMLElement;
+    [copy, ...copy.querySelectorAll('[id]')].forEach((e) => e.removeAttribute('id'));
+    copy.setAttribute('aria-hidden', 'true');
+    copy.style.setProperty('--cd-progress', '0.4');
+    copy.style.setProperty('--ult-progress', '0.6');
+    for (const [part, state] of Object.entries(look)) {
+      copy.querySelectorAll(part).forEach((e) => e.classList.add(...state.split(' ')));
+    }
+    const label = copy.querySelector('.touch-btn-attack.parry-window .touch-btn-main');
+    if (label) label.textContent = '弹反!';
+    copy.querySelectorAll('.touch-btn-ult.ready .touch-btn-sub').forEach((e) => (e.textContent = 'READY'));
+    touch.after(copy);
+    return copy;
+  });
+}
+
 /**
  * Paints the combat HUD once behind the loading screen. The browser compiles its own shaders for
  * the gradients and glows on first use, which used to freeze the start of the first fight.
@@ -79,7 +104,9 @@ function paintCombatUi(mobile: boolean): () => void {
   if (banner) banner.textContent = '第一幕 · 烬铁地窟 — 血月升起，拔刃开战！';
   hidden.forEach((e) => (e.hidden = false));
   touch?.classList.toggle('enabled-for-play', mobile);
+  const copies = touch && mobile ? touchPadCopies(touch) : [];
   return () => {
+    copies.forEach((e) => e.remove());
     hidden.forEach((e) => (e.hidden = true));
     touch?.classList.remove('enabled-for-play');
   };
