@@ -4698,3 +4698,13 @@
     }
   }
 }
+
+/* Small laptops: keep the title buttons on one line */
+@media (min-width: 901px) and (max-width: 1240px) {
+  #overlay-title .title-cta-row {
+    gap: 8px;
+  }
+  #overlay-title .title-cta-row .btn {
+    padding-inline: 14px;
+  }
+}
