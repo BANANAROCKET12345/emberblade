@@ -1,0 +1,19 @@
+node_modules/
+.env*
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local environment & workspace files
+.android/
+.bash_logout
+.bashrc
+.cache/
+.config/
+.gemini/
+.gitconfig
+.gradle/
+.local/
+.npm/
+.profile
+upload/

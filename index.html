@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>EMBERBLADE · 血月烬刃</title>
+    <meta
+      name="description"
+      content="EMBERBLADE（血月烬刃）—— 暗黑奇幻即时俯视角动作肉鸽。太刀弹反、潜地破土、完美闪避子弹时间、四大神佑与混沌契约构筑。"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#110E0E" />
+  </head>
+  <body>
+    <main id="game-shell" class="game-shell">
+      <div id="arena-stage" class="arena-stage">
+        <canvas
+          id="game-canvas"
+          class="game-canvas"
+          width="960"
+          height="600"
+          aria-label="血月烬刃战斗竞技场"
+        ></canvas>
+      </div>
+
+      <!-- Minimal Non-Blocking Combat HUD -->
+      <section id="combat-hud" class="combat-hud" aria-label="战斗状态栏" hidden>
+        <div id="hud-top-left" class="hud-cluster hud-top-left">
+          <div class="hud-meta-row">
+            <span id="hud-room-badge" class="hud-pill hud-room-pill">ACT I · 1-1</span>
+            <span id="hud-wave-badge" class="hud-pill hud-wave-pill">波次 1/2</span>
+            <span id="hud-weapon-badge" class="hud-pill hud-weapon-pill">断月太刀</span>
+          </div>
+
+          <div class="hud-vitals-card">
+            <div class="vital-bar-wrap" aria-label="生命值">
+              <div class="vital-bar-track hp-track">
+                <div id="hud-hp-fill" class="vital-bar-fill hp-fill" style="width: 100%"></div>
+                <div id="hud-shield-fill" class="vital-bar-fill shield-fill" style="width: 0%"></div>
+              </div>
+              <div class="vital-bar-labels">
+                <span class="vital-tag">HP</span>
+                <span id="hud-hp-text" class="vital-numbers">110 / 110</span>
+                <span id="hud-shield-badge" class="shield-chip" hidden>+0 护盾</span>
+              </div>
+            </div>
+
+            <div class="hud-resources-row">
+              <div class="hud-gold" aria-label="金币">
+                <span class="gold-icon" aria-hidden="true">🪙</span>
+                <span id="hud-gold" class="gold-value">0</span>
+              </div>
+
+              <div class="hud-ability-group" aria-label="冲刺与潜地">
+                <div class="dash-wrap" title="幻影冲刺 (Space / Shift)">
+                  <span class="ability-key desktop-only">SPACE</span>
+                  <span class="ability-key touch-only">闪避</span>
+                  <div id="hud-dash-pips" class="dash-pips"></div>
+                </div>
+
+                <div id="hud-burrow-widget" class="burrow-wrap" title="潜地破土 (右键 / K)">
+                  <svg class="burrow-ring-svg" viewBox="0 0 36 36" aria-hidden="true">
+                    <circle class="burrow-ring-bg" cx="18" cy="18" r="14"></circle>
+                    <circle
+                      id="hud-burrow-ring"
+                      class="burrow-ring-progress"
+                      cx="18"
+                      cy="18"
+                      r="14"
+                      stroke-dasharray="87.96"
+                      stroke-dashoffset="0"
+                    ></circle>
+                  </svg>
+                  <span id="hud-burrow-status" class="burrow-key">K</span>
+                </div>
+              </div>
+
+              <div id="hud-ult-widget" class="ult-wrap" title="血月奥义 (Q)">
+                <div class="ult-header">
+                  <span class="ult-key desktop-only">Q</span>
+                  <span class="ult-key touch-only">奥义</span>
+                  <span id="hud-ult-label" class="ult-label">0%</span>
+                </div>
+                <div class="ult-track">
+                  <div id="hud-ult-fill" class="ult-fill" style="width: 0%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="hud-crit-indicator" class="crit-pill" hidden>⚡ 必暴强化 ACTIVE</div>
+        </div>
+
+        <div id="hud-top-right" class="hud-cluster hud-top-right">
+          <div class="hud-right-top-row">
+            <div id="hud-style-card" class="style-card rank-D" aria-label="风格评级">
+              <div class="style-rank-row">
+                <span id="hud-style-rank" class="style-rank-letter">D</span>
+                <div class="style-meta">
+                  <span id="hud-style-combo" class="style-combo">0 HIT</span>
+                  <span id="hud-style-score" class="style-score">0 PTS</span>
+                </div>
+              </div>
+              <div class="style-meter-track">
+                <div id="hud-style-fill" class="style-meter-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="hud-actions" role="group" aria-label="快捷控制">
+              <button
+                id="btn-hud-mute"
+                type="button"
+                class="hud-icon-btn"
+                aria-label="切换静音"
+                aria-pressed="false"
+                title="静音"
+              >
+                🔊
+              </button>
+              <button
+                id="btn-hud-codex"
+                type="button"
+                class="hud-icon-btn"
+                aria-label="打开图鉴"
+                title="图鉴"
+              >
+                📖
+              </button>
+              <button
+                id="btn-hud-pause"
+                type="button"
+                class="hud-icon-btn"
+                aria-label="暂停游戏"
+                title="暂停 (Esc / P)"
+              >
+                ⏸
+              </button>
+            </div>
+          </div>
+
+          <div
+            id="hud-build-bar"
+            class="hud-build-bar"
+            aria-label="当前神佑与契约（点击查看构筑详情）"
+            title="点击查看完整构筑与实时属性"
+          ></div>
+        </div>
+
+        <!-- Room 1 Interactive Micro-Checklist (non-blocking, auto-checks off) -->
+        <aside id="hud-onboarding" class="hud-onboarding" aria-label="基础操作引导" hidden>
+          <div class="onboarding-steps">
+            <span class="onboarding-step" data-step="slashed">
+              <span class="onboarding-check" aria-hidden="true">○</span>
+              <span class="onboarding-label">斩击</span>
+              <kbd class="onboarding-key desktop-only">J/左键</kbd>
+            </span>
+            <span class="onboarding-step" data-step="dashed">
+              <span class="onboarding-check" aria-hidden="true">○</span>
+              <span class="onboarding-label">冲刺</span>
+              <kbd class="onboarding-key desktop-only">Space</kbd>
+            </span>
+            <span class="onboarding-step" data-step="burrowed">
+              <span class="onboarding-check" aria-hidden="true">○</span>
+              <span class="onboarding-label">潜地</span>
+              <kbd class="onboarding-key desktop-only">K/右键</kbd>
+            </span>
+            <span class="onboarding-step" data-step="parried">
+              <span class="onboarding-check" aria-hidden="true">○</span>
+              <span class="onboarding-label">弹反</span>
+              <kbd class="onboarding-key desktop-only">斩弹幕</kbd>
+            </span>
+          </div>
+          <button
+            id="btn-onboarding-dismiss"
+            type="button"
+            class="onboarding-dismiss-btn"
+            aria-label="隐藏操作引导"
+            title="隐藏操作引导"
+          >
+            ×
+          </button>
+        </aside>
+
+        <!-- Floating Center Event Banner -->
+        <div id="hud-banner" class="hud-banner" role="status" aria-live="polite" hidden>
+          <span id="hud-banner-text" class="hud-banner-text"></span>
+        </div>
+
+        <!-- Boss Bar: Bottom-center on desktop, Top-center below HUD on mobile -->
+        <div id="boss-hud" class="hud-cluster boss-hud" hidden>
+          <div class="boss-header">
+            <div class="boss-titles">
+              <span id="boss-name" class="boss-name">焦铁屠夫</span>
+              <span id="boss-title" class="boss-title">第一幕守门魔像</span>
+            </div>
+            <div id="boss-phase-pips" class="boss-phase-pips"></div>
+          </div>
+          <div class="boss-bar-track">
+            <div id="boss-hp-fill" class="boss-hp-fill" style="width: 100%"></div>
+          </div>
+          <div id="boss-hp-text" class="boss-hp-text">720 / 720</div>
+        </div>
+
+        <!-- Bottom-Center: Twin Door Quick-Pick -->
+        <div id="hud-bottom-center" class="hud-cluster hud-bottom-center">
+          <div id="door-prompt" class="door-prompt" hidden>
+            <div class="door-prompt-hint">
+              <span class="desktop-only">房间已肃清 · 步入上方传送门或按键选择</span>
+              <span class="touch-only">房间已肃清 · 点击选择或步入上方传送门</span>
+            </div>
+            <div class="door-prompt-buttons">
+              <button id="btn-door-left" type="button" class="door-choice-btn">
+                <span class="door-key desktop-only">1</span>
+                <span id="door-left-icon" class="door-icon" aria-hidden="true">🔥</span>
+                <span class="door-info">
+                  <strong id="door-left-label" class="door-label">炽炎神佑</strong>
+                  <small id="door-left-sub" class="door-sub">灼烧叠层 · 熔岩爆裂</small>
+                  <span id="door-left-synergy" class="door-synergy-badge" hidden></span>
+                </span>
+              </button>
+              <button id="btn-door-right" type="button" class="door-choice-btn">
+                <span class="door-key desktop-only">2</span>
+                <span id="door-right-icon" class="door-icon" aria-hidden="true">⚡</span>
+                <span class="door-info">
+                  <strong id="door-right-label" class="door-label">雷殛神佑</strong>
+                  <small id="door-right-sub" class="door-sub">连锁落雷 · 闪避电弧</small>
+                  <span id="door-right-synergy" class="door-synergy-badge" hidden></span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Responsive Mobile Twin-Stick Touch Controls -->
+      <section id="touch-controls" class="touch-controls" aria-label="触屏虚拟手柄" hidden>
+        <div id="touch-joystick-zone" class="touch-joystick-zone" aria-label="虚拟移动摇杆">
+          <div id="touch-joystick-base" class="touch-joystick-base">
+            <div id="touch-joystick-knob" class="touch-joystick-knob"></div>
+          </div>
+        </div>
+
+        <div class="touch-actions-cluster">
+          <button id="touch-btn-ult" type="button" class="touch-btn touch-btn-ult" aria-label="血月奥义">
+            <span class="touch-btn-main">奥义</span>
+            <span id="touch-ult-pct" class="touch-btn-sub">0%</span>
+          </button>
+          <button id="touch-btn-burrow" type="button" class="touch-btn touch-btn-burrow" aria-label="潜地破土">
+            <span class="touch-btn-main">潜地</span>
+            <span id="touch-burrow-sub" class="touch-btn-sub">就绪</span>
+          </button>
+          <button id="touch-btn-dash" type="button" class="touch-btn touch-btn-dash" aria-label="幻影冲刺">
+            <span class="touch-btn-main">闪避</span>
+            <span id="touch-dash-pips" class="touch-dash-pips" aria-hidden="true"></span>
+          </button>
+          <button id="touch-btn-attack" type="button" class="touch-btn touch-btn-attack" aria-label="斩击与弹反">
+            <span id="touch-attack-label" class="touch-btn-main">斩 / 弹反</span>
+            <span id="touch-attack-sub" class="touch-btn-sub">连击</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Game Phase Overlays -->
+      <div id="overlays-layer" class="overlays-layer">
+        <!-- 1. Title / Armory Start Screen -->
+        <section id="overlay-title" class="overlay-screen overlay-title">
+          <div class="title-panel">
+            <header class="title-hero">
+              <div class="bloodmoon-crest" aria-hidden="true">
+                <span class="crest-ring"></span>
+                <span class="crest-blade"></span>
+              </div>
+              <p class="title-eyebrow">BLOODMOON ACTION ROGUELIKE</p>
+              <h1 class="title-heading">
+                <span class="title-en">EMBERBLADE</span>
+                <span class="title-divider" aria-hidden="true">//</span>
+                <span class="title-zh">血月烬刃</span>
+              </h1>
+              <p class="title-tagline">三段连斩 · 弹反弹幕 · 潜地破土 · 极闪子弹时间 · 神佑与混沌构筑</p>
+            </header>
+
+            <div class="armory-section">
+              <div class="section-label">选择出征兵器 · CHOOSE YOUR BLADE</div>
+              <div id="weapon-selector" class="weapon-grid" role="radiogroup" aria-label="武器选择"></div>
+            </div>
+
+            <div class="title-cta-row">
+              <button id="btn-continue-run" type="button" class="btn btn-gold" hidden>
+                继续上次冒险
+              </button>
+              <button id="btn-start-run" type="button" class="btn btn-crimson btn-hero">
+                踏入血月地牢 START
+              </button>
+              <button id="btn-title-codex" type="button" class="btn btn-stone">图鉴 CODEX</button>
+              <button id="btn-title-settings" type="button" class="btn btn-stone">设置 SETTINGS</button>
+            </div>
+
+            <div id="title-records" class="records-strip" aria-label="个人战绩"></div>
+
+            <footer class="title-controls-strip desktop-only">
+              <span><kbd>WASD</kbd> 移动</span>
+              <span><kbd>左键</kbd> / <kbd>J</kbd> 斩击与弹反</span>
+              <span><kbd>右键</kbd> / <kbd>K</kbd> 潜地破土</span>
+              <span><kbd>Space</kbd> 幻影冲刺</span>
+              <span><kbd>Q</kbd> 血月奥义</span>
+            </footer>
+            <footer class="title-controls-strip touch-only" aria-label="触屏操作指南">
+              <span>🕹️ 左下摇杆移动</span>
+              <span>⚔️ 斩击自动索敌弹反</span>
+              <span>🕳️ 潜地无敌破土</span>
+              <span>⚡ 闪避子弹时间</span>
+            </footer>
+          </div>
+        </section>
+
+        <!-- 2. Boon / Duo / Chaos / Forge 3-Choice Draft Overlay -->
+        <section id="overlay-draft" class="overlay-screen overlay-draft" hidden>
+          <div class="draft-panel">
+            <header class="draft-header">
+              <p id="draft-eyebrow" class="draft-eyebrow">DIVINE OFFERING</p>
+              <h2 id="draft-title" class="draft-title">选择神佑</h2>
+              <p id="draft-subtitle" class="draft-subtitle">挑选一项赐福以强化你的战斗构筑</p>
+            </header>
+
+            <div id="draft-cards" class="draft-cards-grid"></div>
+
+            <div class="draft-footer">
+              <button id="btn-draft-reroll" type="button" class="btn btn-stone" hidden>
+                🎲 重随赐福 (<span id="draft-reroll-cost">25</span> 金币)
+              </button>
+              <span class="draft-gold-note">当前持有：<strong id="draft-gold">0</strong> 🪙</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Black-Market Shop Overlay -->
+        <section id="overlay-shop" class="overlay-screen overlay-shop" hidden>
+          <div class="shop-panel">
+            <header class="shop-header">
+              <div>
+                <p class="shop-eyebrow">OBSIDIAN BLACK MARKET</p>
+                <h2 id="shop-title" class="shop-title">黑市秘商</h2>
+                <p id="shop-subtitle" class="shop-subtitle">用血战夺得的金币换取圣物、神佑与锻造</p>
+              </div>
+              <div class="shop-wallet">
+                <span class="gold-icon" aria-hidden="true">🪙</span>
+                <span id="shop-gold" class="shop-wallet-val">0</span>
+              </div>
+            </header>
+
+            <div id="shop-offers" class="shop-offers-grid"></div>
+
+            <div class="shop-footer">
+              <button id="btn-shop-reroll" type="button" class="btn btn-stone">
+                🎲 刷新货架 (<span id="shop-reroll-cost">25</span> 🪙)
+              </button>
+              <button id="btn-shop-leave" type="button" class="btn btn-crimson">
+                推门继续 →
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. Pause & Build Inspector Overlay -->
+        <section id="overlay-pause" class="overlay-screen overlay-pause" hidden>
+          <div class="pause-panel">
+            <header class="pause-header">
+              <p class="pause-eyebrow">RUN PAUSED · BUILD INSPECTOR</p>
+              <h2 class="pause-title">血月暂歇 · 当前构筑与实时属性</h2>
+            </header>
+
+            <div id="pause-summary" class="pause-summary"></div>
+
+            <div class="pause-inspector-grid">
+              <section class="pause-inspector-section" aria-label="实时属性">
+                <div class="pause-section-heading">
+                  <span>实时属性 · LIVE STATS</span>
+                </div>
+                <div id="pause-live-stats" class="pause-live-stats"></div>
+              </section>
+
+              <section class="pause-inspector-section" aria-label="已收集构筑">
+                <div class="pause-section-heading">
+                  <span>当前构筑 · ACTIVE BUILD</span>
+                  <span id="pause-build-count" class="pause-section-count">0 项</span>
+                </div>
+                <div id="pause-build-list" class="pause-build-list"></div>
+              </section>
+            </div>
+
+            <div class="pause-actions">
+              <button id="btn-pause-resume" type="button" class="btn btn-crimson">
+                继续战斗<span class="desktop-only"> (Esc / P)</span>
+              </button>
+              <button id="btn-pause-codex" type="button" class="btn btn-stone">查看图鉴</button>
+              <button id="btn-pause-settings" type="button" class="btn btn-stone">音频与设置</button>
+              <button id="btn-pause-restart" type="button" class="btn btn-gold" title="快速重开本局 (R)">
+                重新开始本局<span class="desktop-only"> (R)</span>
+              </button>
+              <button id="btn-pause-title" type="button" class="btn btn-ghost">返回武器库</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Victory / Endless Choice & Death Summary Overlay -->
+        <section id="overlay-end" class="overlay-screen overlay-end" hidden>
+          <div class="end-panel">
+            <header class="end-header">
+              <p id="end-eyebrow" class="end-eyebrow">RUN SUMMARY</p>
+              <h2 id="end-title" class="end-title">血月斩断 · VICTORY</h2>
+              <p id="end-subtitle" class="end-subtitle"></p>
+            </header>
+
+            <div id="end-telemetry" class="telemetry-grid"></div>
+            <div id="end-build-list" class="end-build-list"></div>
+
+            <div class="end-actions">
+              <button id="btn-end-endless" type="button" class="btn btn-gold" hidden>
+                🔥 进入无尽血月模式 ENDLESS
+              </button>
+              <button id="btn-end-retry" type="button" class="btn btn-crimson" title="快速重开 (R)">
+                再度踏入地牢<span class="desktop-only"> (R)</span>
+              </button>
+              <button id="btn-end-title" type="button" class="btn btn-stone">
+                换把武器再来一局
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Native Modal Dialog: Codex -->
+      <dialog id="dialog-codex" class="game-dialog dialog-codex" closedby="any" aria-labelledby="codex-dialog-title">
+        <div class="dialog-shell">
+          <header class="dialog-header">
+            <div>
+              <p class="dialog-eyebrow">ARCHIVES OF THE BLOODMOON</p>
+              <h2 id="codex-dialog-title" class="dialog-title">血月烬刃图鉴</h2>
+            </div>
+            <form method="dialog">
+              <button type="submit" class="dialog-close-btn" aria-label="关闭图鉴">✕</button>
+            </form>
+          </header>
+
+          <div class="codex-tabs" role="tablist" aria-label="图鉴分类">
+            <button type="button" role="tab" class="codex-tab" data-tab="weapons" aria-selected="true">
+              武器与锻造
+            </button>
+            <button type="button" role="tab" class="codex-tab" data-tab="boons" aria-selected="false">
+              神佑与双重神佑
+            </button>
+            <button type="button" role="tab" class="codex-tab" data-tab="chaos" aria-selected="false">
+              混沌契约与圣物
+            </button>
+            <button type="button" role="tab" class="codex-tab" data-tab="bestiary" aria-selected="false">
+              地牢强敌与战绩
+            </button>
+          </div>
+
+          <div id="codex-body" class="dialog-body codex-body" role="tabpanel"></div>
+
+          <footer class="dialog-footer">
+            <form method="dialog">
+              <button type="submit" class="btn btn-stone">关闭</button>
+            </form>
+          </footer>
+        </div>
+      </dialog>
+
+      <!-- Native Modal Dialog: Settings -->
+      <dialog id="dialog-settings" class="game-dialog dialog-settings" closedby="any" aria-labelledby="settings-dialog-title">
+        <div class="dialog-shell">
+          <header class="dialog-header">
+            <div>
+              <p class="dialog-eyebrow">AUDIO &amp; COMBAT PREFERENCES</p>
+              <h2 id="settings-dialog-title" class="dialog-title">系统设置与操作指南</h2>
+            </div>
+            <form method="dialog">
+              <button type="submit" class="dialog-close-btn" aria-label="关闭设置">✕</button>
+            </form>
+          </header>
+
+          <div class="dialog-body settings-body">
+            <section class="settings-group">
+              <h3 class="settings-group-title">音频混音</h3>
+              <div class="setting-row">
+                <label for="set-master">主音量</label>
+                <div class="slider-wrap">
+                  <input id="set-master" type="range" min="0" max="100" step="5" value="75" />
+                  <output id="set-master-val" for="set-master">75%</output>
+                </div>
+              </div>
+              <div class="setting-row">
+                <label for="set-sfx">战斗音效</label>
+                <div class="slider-wrap">
+                  <input id="set-sfx" type="range" min="0" max="100" step="5" value="85" />
+                  <output id="set-sfx-val" for="set-sfx">85%</output>
+                </div>
+              </div>
+              <div class="setting-row">
+                <label for="set-bgm">地牢配乐</label>
+                <div class="slider-wrap">
+                  <input id="set-bgm" type="range" min="0" max="100" step="5" value="50" />
+                  <output id="set-bgm-val" for="set-bgm">50%</output>
+                </div>
+              </div>
+              <label class="setting-toggle-row" for="set-mute">
+                <span>全部静音</span>
+                <input id="set-mute" type="checkbox" class="toggle-input" />
+              </label>
+            </section>
+
+            <section class="settings-group">
+              <h3 class="settings-group-title">动作打击与战斗辅助</h3>
+              <label class="setting-toggle-row" for="set-shake">
+                <span>镜头震动（Screen Shake）</span>
+                <input id="set-shake" type="checkbox" class="toggle-input" checked />
+              </label>
+              <label class="setting-toggle-row" for="set-hitstop">
+                <span>重击顿帧（Hit-Stop）</span>
+                <input id="set-hitstop" type="checkbox" class="toggle-input" checked />
+              </label>
+              <label class="setting-toggle-row" for="set-dmg-nums">
+                <span>飘字伤害与暴击提示</span>
+                <input id="set-dmg-nums" type="checkbox" class="toggle-input" checked />
+              </label>
+              <label class="setting-toggle-row" for="set-show-hints">
+                <span>战斗引导提示（首室操作清单与地面标注）</span>
+                <input id="set-show-hints" type="checkbox" class="toggle-input" checked />
+              </label>
+              <label class="setting-toggle-row desktop-only" for="set-desktop-autoaim">
+                <span>键鼠智能索敌辅助（自动锁定近敌与来袭弹幕）</span>
+                <input id="set-desktop-autoaim" type="checkbox" class="toggle-input" />
+              </label>
+              <div id="setting-touch-layout-row" class="setting-segmented-row touch-only">
+                <div class="setting-segmented-header">
+                  <span id="touch-layout-label">触控键位布局</span>
+                  <small class="setting-segmented-hint">调节右下扇形按键尺寸与间距</small>
+                </div>
+                <div
+                  id="set-touch-layout"
+                  class="segmented-control"
+                  role="radiogroup"
+                  aria-labelledby="touch-layout-label"
+                >
+                  <button
+                    type="button"
+                    class="segmented-btn active"
+                    role="radio"
+                    aria-checked="true"
+                    data-touch-layout="arc"
+                  >
+                    标准扇形
+                  </button>
+                  <button
+                    type="button"
+                    class="segmented-btn"
+                    role="radio"
+                    aria-checked="false"
+                    data-touch-layout="large"
+                  >
+                    大号防误触
+                  </button>
+                  <button
+                    type="button"
+                    class="segmented-btn"
+                    role="radio"
+                    aria-checked="false"
+                    data-touch-layout="compact"
+                  >
+                    紧凑单手
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-group">
+              <h3 class="settings-group-title">完整操作一览</h3>
+              <ul class="controls-legend-list desktop-only">
+                <li><span>移动角色</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / 方向键</span></li>
+                <li><span>三段连斩（支持按住连打）&amp; 弹反</span><span><kbd>鼠标左键</kbd> / <kbd>J</kbd></span></li>
+                <li><span>潜地破土（无敌穿障 + 破土眩晕）</span><span><kbd>鼠标右键</kbd> / <kbd>K</kbd></span></li>
+                <li><span>幻影冲刺 &amp; 完美闪避子弹时间</span><span><kbd>Space</kbd> / <kbd>Shift</kbd></span></li>
+                <li><span>血月奥义（清弹全屏重斩）</span><span><kbd>Q</kbd></span></li>
+                <li><span>快速选门 / 暂停 / 重开</span><span><kbd>1</kbd><kbd>2</kbd> 选门 · <kbd>Esc</kbd>/<kbd>P</kbd> 暂停 · <kbd>R</kbd> 重开</span></li>
+              </ul>
+              <ul class="controls-legend-list touch-only">
+                <li><span>移动角色</span><span>左下虚拟摇杆（支持多指同步操作）</span></li>
+                <li><span>三段连斩 &amp; 智能弹反</span><span>右下主位「斩 / 弹反」（弹幕逼近亮青色提示弹反）</span></li>
+                <li><span>幻影冲刺 &amp; 极闪子弹时间</span><span>8点位「闪避」（内置充能光点）</span></li>
+                <li><span>潜地破土（无敌穿障 + 眩晕）</span><span>10点半位「潜地」（外圈实时冷却环）</span></li>
+                <li><span>血月奥义（清弹全屏重斩）</span><span>12点位「奥义」（蓄满金光脉冲就绪）</span></li>
+                <li><span>构筑面板 / 传送门 / 暂停</span><span>点击构筑栏或右上角暂停查看实时属性</span></li>
+              </ul>
+            </section>
+
+            <section class="settings-group settings-danger-group">
+              <h3 class="settings-group-title">安全存档管理</h3>
+              <div class="reset-save-row">
+                <div class="reset-save-copy">
+                  <strong id="reset-save-status">重置本地存档与战绩</strong>
+                  <small>清除全部战绩、图鉴解锁与中断存档，并恢复默认设置</small>
+                </div>
+                <div class="reset-save-actions">
+                  <button
+                    id="btn-reset-save"
+                    type="button"
+                    class="btn btn-danger-outline"
+                    data-confirm-step="idle"
+                  >
+                    重置存档
+                  </button>
+                  <button id="btn-reset-save-cancel" type="button" class="btn btn-stone" hidden>
+                    取消
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <footer class="dialog-footer">
+            <form method="dialog">
+              <button type="submit" class="btn btn-crimson">完成</button>
+            </form>
+          </footer>
+        </div>
+      </dialog>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
