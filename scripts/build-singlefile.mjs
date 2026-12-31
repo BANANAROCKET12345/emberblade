@@ -40,6 +40,11 @@ function buildSingleFile() {
     throw new Error(`Missing ${indexPath}. Run "npm run build" first.`);
   }
 
+  const chunks = fs.readdirSync(path.join(distDir, 'assets')).filter((f) => f.endsWith('.js'));
+  if (chunks.length > 1) {
+    throw new Error('dist/ has split chunks that cannot be inlined. Run "npm run build:single" instead.');
+  }
+
   let html = fs.readFileSync(indexPath, 'utf8');
 
   // Remove modulepreload links for local assets (since JS is being inlined)

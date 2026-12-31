@@ -865,6 +865,15 @@ export class CombatAudioSynth {
         case 'parry':
           this.playParry();
           break;
+        case 'guard':
+          this.playHit(false, 'frost');
+          break;
+        case 'blink':
+          this.playDash();
+          break;
+        case 'revive':
+          this.playUltimate();
+          break;
         case 'perfect_dodge':
           this.playPerfectDodge();
           break;

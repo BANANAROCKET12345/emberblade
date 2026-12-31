@@ -3,6 +3,9 @@ import './style.css';
 import { CombatAudioSynth } from './audio/synth';
 import { WEAPON_LIST } from './data/weapons';
 import { GameController } from './engine/gameController';
+import { GamepadInput, PadFrame, rumble } from './input/gamepad';
+import { navigateMenu } from './input/menuNav';
+import { GameRenderer } from './render/gameRenderer';
 import { ArenaRenderer, AutoAimTarget } from './render/renderer';
 import {
   ARENA_HEIGHT,
@@ -23,15 +26,55 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-function bootstrap(): void {
+/** Prefers the WebGL 2 renderer and falls back to Canvas 2D when it is unavailable. */
+async function createRenderer(
+  canvas: HTMLCanvasElement,
+  settings: GameSettings,
+  mobile: boolean,
+  snapshot: RenderSnapshot,
+  onLost: () => void,
+): Promise<GameRenderer> {
+  const requested = new URLSearchParams(window.location.search).get('renderer');
+  if (requested !== '2d') {
+    try {
+      const { Renderer3D } = await import('./render3d/renderer3d');
+      // Let the loading screen paint before shader compilation blocks the GPU
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const renderer = new Renderer3D(canvas, { settings, mobile, force: requested === '3d', onLost });
+      document.documentElement.dataset.render = '3d';
+      renderer.resize();
+      renderer.warmUp(snapshot);
+      return renderer;
+    } catch (err) {
+      console.info('3D renderer unavailable, using Canvas 2D:', err);
+    }
+  }
+  return new ArenaRenderer(canvas);
+}
+
+async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
   if (!canvas) {
     throw new Error('Missing #game-canvas element');
   }
 
   const controller = new GameController();
-  const renderer = new ArenaRenderer(canvas);
   const initialSettings = controller.getSettings();
+  let renderer = await createRenderer(
+    canvas,
+    initialSettings,
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches,
+    controller.getSnapshot(),
+    () => {
+      // The GPU context was lost: carry on in 2D rather than freezing the run
+      renderer.destroy();
+      document.documentElement.dataset.render = '2d';
+      renderer = new ArenaRenderer(canvas);
+      renderer.setSettings(controller.getSettings());
+      renderer.setMobileMode(isMobileMode);
+      renderer.resize();
+    },
+  );
   const audio = new CombatAudioSynth(initialSettings);
   renderer.setSettings(initialSettings);
   document.documentElement.dataset.touchLayout = initialSettings.touchLayout ?? 'arc';
@@ -49,14 +92,20 @@ function bootstrap(): void {
   let isMobileMode = false;
   let lastInputWasMouse = false;
   let hasMouseMovedInCombat = false;
+  let usingPad = false;
+  const setUsingPad = (on: boolean): void => {
+    if (on === usingPad) return;
+    usingPad = on;
+    document.documentElement.dataset.input = on ? 'gamepad' : 'default';
+  };
 
   const detectMobileMode = (): boolean => {
     if (touchLocked) return true;
     const coarse =
       typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    const hasTouchPoints = (navigator.maxTouchPoints ?? 0) > 0;
-    const narrow = window.innerWidth <= 860;
-    return coarse || hasTouchPoints || narrow;
+    // A touch-capable laptop still has a fine primary pointer, so touch points alone do not count
+    const smallTouch = (navigator.maxTouchPoints ?? 0) > 0 && window.innerWidth <= 860;
+    return coarse || smallTouch;
   };
 
   let overlays: UIOverlays;
@@ -77,6 +126,14 @@ function bootstrap(): void {
   };
 
   const triggerHaptics = (events: CombatEvent[]): void => {
+    if (usingPad) {
+      for (const ev of events) {
+        if (ev.type === 'player_hit') rumble(0.8, 0.4, 160);
+        else if (ev.type === 'parry') rumble(0.5, 0.9, 110);
+        else if (ev.type === 'ultimate' || ev.type === 'burrow_erupt') rumble(0.9, 0.6, 200);
+        else if (ev.type === 'crit') rumble(0.2, 0.5, 60);
+      }
+    }
     if (!isMobileMode || typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
       return;
     }
@@ -284,6 +341,12 @@ function bootstrap(): void {
       handlePhaseChange(state.phase);
       overlays.sync(state);
     },
+    onBuyUpgrade: (id: string) => {
+      const before = controller.getMeta().ash;
+      const state = controller.buyUpgrade(id);
+      if (state.meta.ash < before) audio.playBoonPick();
+      overlays.sync(state);
+    },
     onOnboardingStepDone: () => {
       audio.playChecklistTick();
     },
@@ -410,8 +473,14 @@ function bootstrap(): void {
   window.addEventListener(
     'pointermove',
     (e) => {
-      if (e.pointerType !== 'mouse') return;
+      if (e.pointerType !== 'mouse' || (e.movementX === 0 && e.movementY === 0)) return;
       lastInputWasMouse = true;
+      setUsingPad(false);
+      if (touchLocked) {
+        // Back on the mouse after touching the screen of a hybrid laptop
+        touchLocked = false;
+        syncMobileMode();
+      }
       const pos = renderer.clientToArena(e.clientX, e.clientY);
       mouseAimX = pos.x;
       mouseAimY = pos.y;
@@ -467,6 +536,7 @@ function bootstrap(): void {
     }
 
     const code = e.code;
+    setUsingPad(false);
 
     // Native <dialog> handles Escape itself; never conflict
     if (overlays.isDialogOpen()) {
@@ -490,11 +560,7 @@ function bootstrap(): void {
     if (!e.repeat && code === 'KeyR' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (ui.phase === 'paused' || ui.phase === 'victory' || ui.phase === 'game_over') {
         e.preventDefault();
-        unlockAudioOnce();
-        audio.playUiClick();
-        hasMouseMovedInCombat = false;
-        controller.startNewRun();
-        syncAll(true);
+        overlays.requestRestart();
         return;
       }
     }
@@ -537,8 +603,12 @@ function bootstrap(): void {
           unlockAudioOnce();
           audio.playUiClick();
           hasMouseMovedInCombat = false;
-          controller.startNewRun();
-          syncAll(true);
+          // Enter resumes an unfinished run; only the button can replace it
+          if (target?.id === 'btn-start-run') overlays.requestNewRun();
+          else {
+            if (!controller.resumeSavedRun()) controller.startNewRun();
+            syncAll(true);
+          }
         }
         return;
       }
@@ -888,7 +958,46 @@ function bootstrap(): void {
     };
   };
 
-  const resolveInputState = (): InputState => {
+  const gamepad = new GamepadInput();
+
+  /** Menu, pause and door buttons; combat input is merged in resolveInputState. */
+  const handlePad = (pad: PadFrame): void => {
+    if (!pad.connected) {
+      setUsingPad(false);
+      return;
+    }
+    if (pad.active) {
+      setUsingPad(true);
+      hasMouseMovedInCombat = false;
+    }
+    const phase = controller.getSnapshot().phase;
+    if (pad.startPressed && !overlays.isDialogOpen() && (phase === 'playing' || phase === 'paused')) {
+      audio.playUiClick();
+      controller.togglePause();
+      syncAll();
+      return;
+    }
+    const inMenu = navigateMenu(pad, () => {
+      if (phase === 'paused') {
+        controller.setPaused(false);
+        syncAll();
+      }
+    });
+    if (inMenu) return;
+    if (phase === 'playing' && controller.getSnapshot().doorsOpen && (pad.doorLeft || pad.doorRight)) {
+      controller.chooseDoor(pad.doorLeft ? 'left' : 'right');
+      syncAll();
+    }
+  };
+
+  const resolveInputState = (pad: PadFrame): InputState => {
+    const padLive = pad.connected && controller.getSnapshot().phase === 'playing' && !overlays.isDialogOpen();
+    if (padLive) {
+      attackJustPressed ||= pad.attackPressed;
+      dashJustPressed ||= pad.dashPressed;
+      burrowJustPressed ||= pad.burrowPressed;
+      ultJustPressed ||= pad.ultPressed;
+    }
     let moveX = 0;
     let moveY = 0;
     if (pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft')) moveX -= 1;
@@ -905,7 +1014,13 @@ function bootstrap(): void {
       moveY *= inv;
     }
 
-    const attackHeld = mouseAttackHeld || keyAttackHeld || touchAttackHeld;
+    if (padLive && moveX === 0 && moveY === 0) {
+      moveX = pad.moveX;
+      moveY = pad.moveY;
+    }
+
+    const attackHeld =
+      mouseAttackHeld || keyAttackHeld || touchAttackHeld || (padLive && pad.attackHeld);
     const wantsAttack = attackJustPressed || attackHeld;
 
     let aimX = useAimVector ? aimVecX : mouseAimX;
@@ -919,7 +1034,16 @@ function bootstrap(): void {
     const useDesktopAimAssist =
       !isMobileMode && isPlaying && (!hasMouseMovedInCombat || settings.desktopAutoAim);
 
-    if (useTouchAimAssist || useDesktopAimAssist) {
+    if (padLive && pad.aiming) {
+      aimVecX = pad.aimX;
+      aimVecY = pad.aimY;
+      aimX = pad.aimX;
+      aimY = pad.aimY;
+      resolvedUseAimVec = true;
+      const reach = 130 / Math.max(0.01, Math.hypot(pad.aimX, pad.aimY));
+      renderer.setAutoAimTarget(null);
+      renderer.setPointerArenaPos({ x: snap.player.x + pad.aimX * reach, y: snap.player.y + pad.aimY * reach });
+    } else if (useTouchAimAssist || useDesktopAimAssist) {
       const assisted = resolveSmartAutoAim(snap, wantsAttack, moveX, moveY);
       aimX = assisted.aimX;
       aimY = assisted.aimY;
@@ -949,7 +1073,7 @@ function bootstrap(): void {
       attackHeld,
       attackJustPressed,
       dashJustPressed,
-      burrowHeld: mouseBurrowHeld || keyBurrowHeld || touchBurrowHeld,
+      burrowHeld: mouseBurrowHeld || keyBurrowHeld || touchBurrowHeld || (padLive && pad.burrowHeld),
       burrowJustPressed,
       ultJustPressed,
     };
@@ -962,9 +1086,17 @@ function bootstrap(): void {
     return input;
   };
 
+  if (import.meta.env.DEV) {
+    // Lets browser checks jump to a given room or state; stripped from production builds
+    Object.assign(window, { __ember: { controller, syncAll, renderer: () => renderer } });
+  }
+
   // ==================== MAIN LOOP ====================
   syncAll();
   renderer.render(controller.getSnapshot(), 0);
+  const boot = document.getElementById('boot-screen');
+  boot?.classList.add('done');
+  window.setTimeout(() => boot?.remove(), 600);
 
   let lastTime = performance.now();
   let hudRefreshAcc = 0;
@@ -973,7 +1105,11 @@ function bootstrap(): void {
     const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
     lastTime = now;
 
-    const input = resolveInputState();
+    // Read combat input before menus act, so the button that closes a menu does not also attack
+    const pad = gamepad.poll(dt);
+    const wasPlaying = controller.getSnapshot().phase === 'playing';
+    handlePad(pad);
+    const input = resolveInputState(wasPlaying ? pad : { ...pad, attackPressed: false, dashPressed: false, burrowPressed: false, ultPressed: false });
     const tick = controller.tick(dt, input);
 
     handlePhaseChange(tick.snapshot.phase);
@@ -999,8 +1135,16 @@ function bootstrap(): void {
   window.requestAnimationFrame(frame);
 }
 
+function start(): void {
+  bootstrap().catch((err: unknown) => {
+    console.error(err);
+    const text = document.getElementById('boot-text');
+    if (text) text.textContent = '启动失败，请刷新页面或更新浏览器';
+  });
+}
+
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+  document.addEventListener('DOMContentLoaded', start, { once: true });
 } else {
-  bootstrap();
+  start();
 }
