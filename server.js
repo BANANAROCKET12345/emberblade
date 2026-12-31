@@ -56,7 +56,15 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const parsedUrl = new URL(req.url, `http://localhost:${port}`);
+  // Malformed request targets such as "//" make new URL() throw; never let one request kill the process.
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(req.url, `http://localhost:${port}`);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
   if (parsedUrl.pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('ok');

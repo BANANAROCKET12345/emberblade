@@ -9,12 +9,14 @@ import {
   getRelicById,
 } from '../data/boons';
 import { BOSS_LIST, ENEMY_LIST } from '../data/enemies';
+import { UPGRADES, godModeReduction, nextUpgradeCost, upgradeValue } from '../data/upgrades';
 import { WEAPON_LIST, WEAPON_MODS, getWeaponDef, getWeaponModById } from '../data/weapons';
 import {
   ELEMENT_META,
   GameSettings,
   MetaProgress,
   PALETTE,
+  QualityPreset,
   TouchLayoutPreset,
   UIState,
   WeaponId,
@@ -39,6 +41,7 @@ export interface OverlayCallbacks {
   onToggleMute: () => void;
   onDismissOnboarding: () => void;
   onResetProgress: () => void;
+  onBuyUpgrade: (id: string) => void;
   onOnboardingStepDone?: () => void;
 }
 
@@ -236,6 +239,26 @@ export class UIOverlays {
   private readonly btnEndRetry = el<HTMLButtonElement>('btn-end-retry');
   private readonly btnEndTitle = el<HTMLButtonElement>('btn-end-title');
 
+  private readonly hudReviveBadge = el<HTMLElement>('hud-revive-badge');
+  private readonly hudAssistBadge = el<HTMLElement>('hud-assist-badge');
+  private readonly btnTitleAltar = el<HTMLButtonElement>('btn-title-altar');
+  private readonly titleAsh = el<HTMLElement>('title-ash');
+  private readonly btnEndAltar = el<HTMLButtonElement>('btn-end-altar');
+  private readonly endAsh = el<HTMLElement>('end-ash');
+  private readonly endAshEarned = el<HTMLElement>('end-ash-earned');
+  private readonly dialogAltar = el<HTMLDialogElement>('dialog-altar');
+  private readonly altarAsh = el<HTMLElement>('altar-ash');
+  private readonly altarList = el<HTMLElement>('altar-list');
+  private readonly setGod = el<HTMLInputElement>('set-god');
+  private readonly godPct = el<HTMLElement>('god-pct');
+  private readonly setReduceFlash = el<HTMLInputElement>('set-reduce-flash');
+  private readonly setContrast = el<HTMLInputElement>('set-contrast');
+  private readonly qualityButtons = Array.from(
+    el<HTMLElement>('set-quality').querySelectorAll<HTMLButtonElement>('[data-quality]'),
+  );
+  private lastAltarKey = '';
+  private armed: { btn: HTMLButtonElement; html: string; timer: number } | null = null;
+
   // Native Modal Dialogs
   private readonly dialogCodex = el<HTMLDialogElement>('dialog-codex');
   private readonly dialogSettings = el<HTMLDialogElement>('dialog-settings');
@@ -275,7 +298,7 @@ export class UIOverlays {
   }
 
   public isDialogOpen(): boolean {
-    return this.dialogCodex.open || this.dialogSettings.open;
+    return this.dialogCodex.open || this.dialogSettings.open || this.dialogAltar.open;
   }
 
   public setMobileMode(enabled: boolean): void {
@@ -309,10 +332,79 @@ export class UIOverlays {
   public closeDialogs(): void {
     if (this.dialogCodex.open) this.dialogCodex.close();
     if (this.dialogSettings.open) this.dialogSettings.close();
+    if (this.dialogAltar.open) this.dialogAltar.close();
+  }
+
+  public openAltar(): void {
+    if (this.lastState) this.renderAltar(this.lastState);
+    if (!this.dialogAltar.open) this.dialogAltar.showModal();
+  }
+
+  /** Starts a run, asking first when that would erase an unfinished one. */
+  public requestNewRun(): void {
+    if (this.lastState?.hasSavedRun) this.confirmTwice(this.btnStartRun, '会清除未完成的冒险，再按一次确认', this.cb.onStartRun);
+    else this.cb.onStartRun();
+  }
+
+  /** Restarting from pause throws the current run away, so it needs a second press. */
+  public requestRestart(): void {
+    if (this.lastState?.phase === 'paused') this.confirmTwice(this.btnPauseRestart, '放弃本局？再按一次确认', this.cb.onRestartRun);
+    else this.cb.onRestartRun();
+  }
+
+  private confirmTwice(btn: HTMLButtonElement, label: string, action: () => void): void {
+    if (this.armed?.btn === btn) {
+      this.disarm();
+      action();
+      return;
+    }
+    this.disarm();
+    const html = btn.innerHTML;
+    btn.textContent = label;
+    btn.classList.add('confirming');
+    this.armed = { btn, html, timer: window.setTimeout(() => this.disarm(), RESET_CONFIRM_TIMEOUT_MS) };
+  }
+
+  private disarm(): void {
+    if (!this.armed) return;
+    window.clearTimeout(this.armed.timer);
+    this.armed.btn.innerHTML = this.armed.html;
+    this.armed.btn.classList.remove('confirming');
+    this.armed = null;
+  }
+
+  private renderAltar(state: UIState): void {
+    const { ash, upgrades } = state.meta;
+    this.altarAsh.textContent = String(ash);
+    const key = `${ash}|${JSON.stringify(upgrades)}`;
+    if (key === this.lastAltarKey) return;
+    this.lastAltarKey = key;
+    const focusedId = (document.activeElement as HTMLElement | null)?.dataset?.upgrade;
+    this.altarList.innerHTML = UPGRADES.map((u) => {
+      const rank = upgrades[u.id] ?? 0;
+      const cost = nextUpgradeCost(upgrades, u.id);
+      const pips = u.costs.map((_, i) => `<span class="stat-pip${i < rank ? ' filled' : ''}"></span>`).join('');
+      const now = rank > 0 ? `当前：${u.format(upgradeValue(upgrades, u.id))}` : '尚未强化';
+      return `
+        <div class="altar-row" style="--weapon-color: ${u.accent}">
+          <span class="altar-icon" aria-hidden="true">${u.icon}</span>
+          <div class="altar-copy">
+            <div class="altar-name">${escapeHtml(u.name)} <span class="stat-pips" aria-label="${rank} / ${u.costs.length} 级">${pips}</span></div>
+            <p>${escapeHtml(u.description)}</p>
+            <small>${escapeHtml(now)}</small>
+          </div>
+          <button type="button" class="btn ${cost !== null && ash >= cost ? 'btn-gold' : 'btn-stone'}" data-upgrade="${u.id}" ${cost === null || ash < cost ? 'disabled' : ''}>
+            ${cost === null ? '已满级' : `${cost} 血烬`}
+          </button>
+        </div>`;
+    }).join('');
+    if (focusedId) this.altarList.querySelector<HTMLElement>(`[data-upgrade="${focusedId}"]`)?.focus();
   }
 
   public sync(state: UIState): void {
+    if (this.armed && state.phase !== this.lastState?.phase) this.disarm();
     this.lastState = state;
+    if (this.dialogAltar.open) this.renderAltar(state);
 
     const isPlaying = state.phase === 'playing';
     const showHud =
@@ -395,7 +487,19 @@ export class UIOverlays {
   }
 
   private bindEvents(): void {
-    this.btnStartRun.addEventListener('click', () => this.cb.onStartRun());
+    this.btnStartRun.addEventListener('click', () => this.requestNewRun());
+    this.btnTitleAltar.addEventListener('click', () => this.openAltar());
+    this.btnEndAltar.addEventListener('click', () => this.openAltar());
+    this.altarList.addEventListener('click', (e) => {
+      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-upgrade]')?.dataset.upgrade;
+      if (id) this.cb.onBuyUpgrade(id);
+    });
+    this.setGod.addEventListener('change', () => this.cb.onUpdateSettings({ godMode: this.setGod.checked }));
+    this.setReduceFlash.addEventListener('change', () => this.cb.onUpdateSettings({ reduceFlashes: this.setReduceFlash.checked }));
+    this.setContrast.addEventListener('change', () => this.cb.onUpdateSettings({ highContrastBullets: this.setContrast.checked }));
+    for (const btn of this.qualityButtons) {
+      btn.addEventListener('click', () => this.cb.onUpdateSettings({ quality: btn.dataset.quality as QualityPreset }));
+    }
     this.btnContinueRun.addEventListener('click', () => this.cb.onContinueRun());
     this.btnTitleCodex.addEventListener('click', () => this.openCodex());
     this.btnTitleSettings.addEventListener('click', () => this.openSettings());
@@ -430,7 +534,7 @@ export class UIOverlays {
     this.btnPauseResume.addEventListener('click', () => this.cb.onResumeGame());
     this.btnPauseCodex.addEventListener('click', () => this.openCodex());
     this.btnPauseSettings.addEventListener('click', () => this.openSettings());
-    this.btnPauseRestart.addEventListener('click', () => this.cb.onRestartRun());
+    this.btnPauseRestart.addEventListener('click', () => this.requestRestart());
     this.btnPauseTitle.addEventListener('click', () => this.cb.onReturnTitle());
 
     this.btnEndEndless.addEventListener('click', () => this.cb.onEnterEndless());
@@ -564,7 +668,7 @@ export class UIOverlays {
 
   private installDialogLightDismissFallback(): void {
     if ('closedBy' in HTMLDialogElement.prototype) return;
-    const dialogs = [this.dialogCodex, this.dialogSettings];
+    const dialogs = [this.dialogCodex, this.dialogSettings, this.dialogAltar];
     const isOutside = (e: PointerEvent, dialog: HTMLDialogElement): boolean => {
       const rect = dialog.getBoundingClientRect();
       return (
@@ -589,6 +693,7 @@ export class UIOverlays {
 
   private renderTitleScreen(state: UIState): void {
     this.btnContinueRun.hidden = !state.hasSavedRun;
+    this.titleAsh.textContent = String(state.meta.ash);
 
     const weaponKey = state.selectedWeapon;
     if (weaponKey !== this.lastWeaponSelectorKey) {
@@ -670,6 +775,10 @@ export class UIOverlays {
         ? '首领战'
         : `波次 ${Math.min(state.waveIndex + 1, state.totalWaves)}/${state.totalWaves}`;
     this.hudWeaponBadge.textContent = weapon.name;
+    this.hudReviveBadge.hidden = state.revivesLeft <= 0;
+    this.hudReviveBadge.textContent = `复活 ×${state.revivesLeft}`;
+    this.hudAssistBadge.hidden = !state.settings.godMode;
+    this.hudAssistBadge.textContent = `神力 -${Math.round(state.godModeReduction * 100)}%`;
 
     // HP & Shield
     const hpPct = Math.max(0, Math.min(100, (p.hp / Math.max(1, p.maxHp)) * 100));
@@ -1280,6 +1389,8 @@ export class UIOverlays {
 
   private renderEndSummary(state: UIState): void {
     const isVictory = state.phase === 'victory';
+    this.endAsh.textContent = String(state.meta.ash);
+    this.endAshEarned.textContent = `+${state.lastAshEarned}`;
     const t = state.telemetry;
     const p = state.player;
     const key = `${state.phase}|${state.act}|${state.roomInAct}|${state.endlessLoop}|${t.score}|${t.kills}|${t.parries}|${t.damageDealt}`;
@@ -1525,7 +1636,7 @@ export class UIOverlays {
 
   private syncSettingsInputs(settings: GameSettings, force: boolean): void {
     const touchLayout: TouchLayoutPreset = settings.touchLayout ?? 'arc';
-    const key = `${Math.round(settings.masterVolume * 100)}|${Math.round(settings.sfxVolume * 100)}|${Math.round(settings.bgmVolume * 100)}|${settings.muted}|${settings.screenShake}|${settings.hitstop}|${settings.showDamageNumbers}|${settings.showHints}|${settings.desktopAutoAim}|${touchLayout}`;
+    const key = `${Math.round(settings.masterVolume * 100)}|${Math.round(settings.sfxVolume * 100)}|${Math.round(settings.bgmVolume * 100)}|${settings.muted}|${settings.screenShake}|${settings.hitstop}|${settings.showDamageNumbers}|${settings.showHints}|${settings.desktopAutoAim}|${touchLayout}|${settings.godMode}|${settings.reduceFlashes}|${settings.highContrastBullets}|${settings.quality}|${this.lastState?.godModeReduction}`;
     if (!force && key === this.lastSettingsKey) return;
     this.lastSettingsKey = key;
 
@@ -1544,6 +1655,15 @@ export class UIOverlays {
     this.setDmgNums.checked = settings.showDamageNumbers;
     this.setShowHints.checked = settings.showHints;
     this.setDesktopAutoAim.checked = settings.desktopAutoAim;
+    this.setGod.checked = settings.godMode;
+    this.godPct.textContent = `${Math.round(godModeReduction(this.lastState?.meta.assistDeaths ?? 0) * 100)}%`;
+    this.setReduceFlash.checked = settings.reduceFlashes;
+    this.setContrast.checked = settings.highContrastBullets;
+    for (const btn of this.qualityButtons) {
+      const selected = btn.dataset.quality === settings.quality;
+      btn.setAttribute('aria-checked', String(selected));
+      btn.classList.toggle('active', selected);
+    }
 
     document.documentElement.dataset.touchLayout = touchLayout;
     for (const btn of this.touchLayoutButtons) {

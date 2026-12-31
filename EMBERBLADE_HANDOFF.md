@@ -1,0 +1,49 @@
+# EMBERBLADE 交接文档
+
+更新：2026-12-31
+
+## 结构
+
+| 目录 | 作用 |
+| --- | --- |
+| `src/engine/` | 战斗、AI、流程、存档。只处理 960×600 的平面坐标，不依赖渲染 |
+| `src/data/` | 武器、敌人、房间、神佑、永久强化（`upgrades.ts`）的数值 |
+| `src/render3d/` | Three.js 渲染器，按需加载 |
+| `src/render/` | Canvas 2D 渲染器，作为回退；`gameRenderer.ts` 是两者共用的接口 |
+| `src/input/` | 手柄读取和菜单焦点导航 |
+| `src/ui/overlays.ts` | HUD、菜单、祭坛、设置 |
+
+## 3D 渲染流程
+
+1. 阴影贴图，再用镜像相机画一遍场景（平面反射）
+2. 主场景写入 HDR 缓冲和深度
+3. `post.ts`：体积光 → 空气透视 → 景深 → 泛光 → 调色
+4. `overlay.ts` 在上层 2D 画布画伤害数字、血条和准星
+
+常调的参数：
+
+- 每幕配色：`environment.ts` 的 `ACT_LOOKS`
+- 画质档位：`renderer3d.ts` 的 `TIERS`
+- 镜头：`renderer3d.ts` 的 `FOV`、`TILT` 和 `updateCamera`
+
+40 像素等于 3D 里的 1 个单位，模型默认面向 +X。
+
+## 容易踩的坑
+
+- 新特效要加进 `effects.ts` 的 `warmUp()`，否则第一次出现时会卡顿。
+- 地面在图层 1，镜像相机看不到它；不该出现在倒影里的东西也放图层 1。
+- 点光源数量在每个画质档位内固定，中途增减会让全部着色器重新编译。
+- HUD 不要用 `backdrop-filter`，首次合成会停约 1 秒。
+- 开发模式下 `window.__ember` 可以跳房间和改状态，生产包里没有。
+
+## 已知限制
+
+- 首次打开要编译着色器，测试机上约 7 秒，有加载画面；之后有缓存会快很多。
+- 减少闪光、高对比弹幕只对 3D 渲染器生效。
+- 没有在真手机和真手柄上测过，只用 Chrome 模拟过。
+
+## 检查
+
+```bash
+npm run typecheck && npm test && npm run build
+```

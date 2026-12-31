@@ -1,7 +1,10 @@
+import { UPGRADES } from '../data/upgrades';
 import {
+  DoorRewardType,
   GameSettings,
   MetaProgress,
   RunRecord,
+  QualityPreset,
   SavedRunData,
   StyleRank,
   TouchLayoutPreset,
@@ -29,6 +32,10 @@ export const DEFAULT_SETTINGS: GameSettings = {
   showHints: true,
   desktopAutoAim: false,
   touchLayout: 'arc',
+  godMode: false,
+  reduceFlashes: false,
+  highContrastBullets: false,
+  quality: 'auto',
 };
 
 export function createDefaultMeta(): MetaProgress {
@@ -48,6 +55,9 @@ export function createDefaultMeta(): MetaProgress {
     discoveredEnemies: [],
     discoveredBosses: [],
     runHistory: [],
+    ash: 0,
+    upgrades: {},
+    assistDeaths: 0,
   };
 }
 
@@ -134,6 +144,30 @@ function isValidTouchLayout(val: unknown): val is TouchLayoutPreset {
   return val === 'arc' || val === 'large' || val === 'compact';
 }
 
+function isValidQuality(val: unknown): val is QualityPreset {
+  return val === 'auto' || val === 'low' || val === 'medium' || val === 'high';
+}
+
+const DOOR_REWARDS: DoorRewardType[] = [
+  'ember', 'volt', 'frost', 'blood', 'chaos', 'forge', 'shop', 'boss', 'heal',
+];
+
+function parseDoorRewards(val: unknown): [DoorRewardType, DoorRewardType] | undefined {
+  if (!Array.isArray(val) || val.length !== 2) return undefined;
+  if (!val.every((v) => DOOR_REWARDS.includes(v as DoorRewardType))) return undefined;
+  return [val[0], val[1]] as [DoorRewardType, DoorRewardType];
+}
+
+function parseUpgrades(val: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!val || typeof val !== 'object') return out;
+  for (const def of UPGRADES) {
+    const rank = Math.floor(clampNum((val as Record<string, unknown>)[def.id], 0, 0, def.costs.length));
+    if (rank > 0) out[def.id] = rank;
+  }
+  return out;
+}
+
 export function loadSettings(): GameSettings {
   const raw = readRaw(KEYS.SETTINGS);
   if (!raw) return { ...DEFAULT_SETTINGS };
@@ -160,6 +194,10 @@ export function loadSettings(): GameSettings {
       touchLayout: isValidTouchLayout(parsed.touchLayout)
         ? parsed.touchLayout
         : DEFAULT_SETTINGS.touchLayout,
+      godMode: parsed.godMode === true,
+      reduceFlashes: parsed.reduceFlashes === true,
+      highContrastBullets: parsed.highContrastBullets === true,
+      quality: isValidQuality(parsed.quality) ? parsed.quality : DEFAULT_SETTINGS.quality,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -184,6 +222,10 @@ export function saveSettings(settings: GameSettings): void {
     touchLayout: isValidTouchLayout(settings.touchLayout)
       ? settings.touchLayout
       : DEFAULT_SETTINGS.touchLayout,
+    godMode: Boolean(settings.godMode),
+    reduceFlashes: Boolean(settings.reduceFlashes),
+    highContrastBullets: Boolean(settings.highContrastBullets),
+    quality: isValidQuality(settings.quality) ? settings.quality : DEFAULT_SETTINGS.quality,
   };
   writeRaw(KEYS.SETTINGS, JSON.stringify(clean));
 }
@@ -213,6 +255,7 @@ export function loadMeta(): MetaProgress {
             perfectDodges: clampNum(rec.perfectDodges, 0, 0, 99999),
             kills: clampNum(rec.kills, 0, 0, 999999),
             durationSec: clampNum(rec.durationSec, 0, 0, 999999),
+            ashEarned: clampNum(rec.ashEarned, 0, 0, 999999),
           });
         }
       }
@@ -234,6 +277,9 @@ export function loadMeta(): MetaProgress {
       discoveredEnemies: safeStringArray(parsed.discoveredEnemies),
       discoveredBosses: safeStringArray(parsed.discoveredBosses),
       runHistory: history,
+      ash: Math.floor(clampNum(parsed.ash, 0, 0, 9999999)),
+      upgrades: parseUpgrades(parsed.upgrades),
+      assistDeaths: Math.floor(clampNum(parsed.assistDeaths, 0, 0, 9999)),
     };
   } catch {
     return createDefaultMeta();
@@ -257,21 +303,30 @@ export function mergeUnique(target: string[], additions: string[]): string[] {
   return changed ? Array.from(set) : target;
 }
 
-export function recordRunToMeta(meta: MetaProgress, record: RunRecord): MetaProgress {
+/**
+ * Records a finished run. A run continued into Endless reports again under the same id with
+ * cumulative totals, so only the difference is added and its history entry is replaced.
+ */
+export function recordRunToMeta(meta: MetaProgress, rawRecord: RunRecord): MetaProgress {
+  const prev = meta.runHistory.find((r) => r.id === rawRecord.id);
+  const record = prev ? { ...rawRecord, victory: rawRecord.victory || prev.victory } : rawRecord;
+  const newVictory = record.victory && !prev?.victory;
   const next: MetaProgress = {
     ...meta,
-    totalRuns: meta.totalRuns + 1,
-    victories: meta.victories + (record.victory ? 1 : 0),
+    totalRuns: meta.totalRuns + (prev ? 0 : 1),
+    victories: meta.victories + (newVictory ? 1 : 0),
     bestScore: Math.max(meta.bestScore, Math.floor(record.score)),
     bestEndlessRoom:
       record.endlessLoop > 0
         ? Math.max(meta.bestEndlessRoom, record.roomReached)
         : meta.bestEndlessRoom,
-    totalKills: meta.totalKills + record.kills,
-    totalParries: meta.totalParries + record.parries,
-    totalPerfectDodges: meta.totalPerfectDodges + record.perfectDodges,
+    totalKills: meta.totalKills + Math.max(0, record.kills - (prev?.kills ?? 0)),
+    totalParries: meta.totalParries + Math.max(0, record.parries - (prev?.parries ?? 0)),
+    totalPerfectDodges:
+      meta.totalPerfectDodges + Math.max(0, record.perfectDodges - (prev?.perfectDodges ?? 0)),
+    ash: meta.ash + Math.max(0, record.ashEarned - (prev?.ashEarned ?? 0)),
     endlessUnlocked: meta.endlessUnlocked || record.victory,
-    runHistory: [record, ...meta.runHistory].slice(0, 20),
+    runHistory: [record, ...meta.runHistory.filter((r) => r.id !== record.id)].slice(0, 20),
   };
   saveMeta(next);
   return next;
@@ -299,7 +354,7 @@ export function loadSavedRun(): SavedRunData | null {
       savedAt: clampNum(parsed.savedAt, Date.now(), 0, Number.MAX_SAFE_INTEGER),
       weaponId: parsed.weaponId,
       act,
-      roomInAct: clampNum(parsed.roomInAct, 1, 1, 4),
+      roomInAct: Math.floor(clampNum(parsed.roomInAct, 1, 1, 4)),
       totalRoomIndex: clampNum(parsed.totalRoomIndex, 1, 1, 9999),
       endless: Boolean(parsed.endless),
       endlessLoop: clampNum(parsed.endlessLoop, 0, 0, 999),
@@ -335,6 +390,11 @@ export function loadSavedRun(): SavedRunData | null {
         goldEarned: clampNum(parsed.telemetry?.goldEarned, 0, 0, 999999),
       },
       pendingRewardType: parsed.pendingRewardType,
+      runId: typeof parsed.runId === 'string' ? parsed.runId : undefined,
+      layoutSeed: Math.floor(clampNum(parsed.layoutSeed, 0, 0, 0x7fffffff)),
+      roomCleared: parsed.roomCleared === true,
+      doorRewards: parseDoorRewards(parsed.doorRewards),
+      revivesLeft: Math.floor(clampNum(parsed.revivesLeft, 0, 0, 9)),
     };
   } catch {
     return null;

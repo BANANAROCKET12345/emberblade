@@ -23,6 +23,13 @@ import {
   getRoomWaveTable,
 } from '../data/enemies';
 import {
+  computeAshReward,
+  getUpgradeDef,
+  godModeReduction,
+  nextUpgradeCost,
+  upgradeValue,
+} from '../data/upgrades';
+import {
   getWeaponDef,
   getWeaponModById,
   getWeaponModsForWeapon,
@@ -56,7 +63,12 @@ import {
   WeaponId,
 } from '../types';
 import { createBossInstances, createEnemyInstance, updateEnemiesAI } from './ai';
-import { buildLiveBuildStats, computePlayerStats, countBoonStacks } from './boonSystem';
+import {
+  buildLiveBuildStats,
+  ComputedPlayerStats,
+  computePlayerStats,
+  countBoonStacks,
+} from './boonSystem';
 import {
   addUltCharge,
   CombatContext,
@@ -101,6 +113,10 @@ const EMPTY_INPUT: InputState = {
   ultJustPressed: false,
 };
 
+function createRunId(): string {
+  return `run_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -136,6 +152,12 @@ export class GameController {
   private ctx: CombatContext;
   private splitChildUids = new Set<number>();
   private uiDirty = true;
+  private runId = createRunId();
+  private layoutSeed = 0;
+  private revivesLeft = 0;
+  private lastAshEarned = 0;
+  /** State at the entrance of the current room; quitting mid-fight resumes from here. */
+  private roomCheckpoint: SavedRunData | null = null;
   private onboarding: OnboardingProgress = {
     slashed: false,
     dashed: false,
@@ -222,6 +244,25 @@ export class GameController {
     };
   }
 
+  /** Build stats plus permanent upgrades and God Mode. Always use this instead of computePlayerStats. */
+  private computeStats(player: PlayerState): ComputedPlayerStats {
+    const stats = computePlayerStats(player);
+    const up = this.meta.upgrades;
+    const dmg = 1 + upgradeValue(up, 'edge') / 100;
+    stats.maxHp += upgradeValue(up, 'vigor');
+    stats.meleeDamageMult *= dmg;
+    stats.allDamageMult *= dmg;
+    stats.elementalDamageMult *= dmg;
+    stats.parryDamageMult *= dmg;
+    stats.burrowDamage *= dmg;
+    stats.ultDamage *= dmg;
+    stats.roomStartShield = Math.max(stats.roomStartShield, upgradeValue(up, 'ward'));
+    if (this.settings.godMode) {
+      stats.damageTakenMult *= 1 - godModeReduction(this.meta.assistDeaths);
+    }
+    return stats;
+  }
+
   private createEmptyTelemetry(): RunTelemetry {
     return {
       score: 0,
@@ -245,7 +286,7 @@ export class GameController {
     player: PlayerState,
     telemetry?: RunTelemetry,
   ): CombatContext {
-    const stats = computePlayerStats(player);
+    const stats = this.computeStats(player);
     const context: CombatContext = {
       arena,
       player,
@@ -275,6 +316,7 @@ export class GameController {
       currentSwingLungeTimer: 0,
       parryGraceTimer: 0,
       postDashBuffTimer: 0,
+      dodgeWindowTimer: 0,
       parryNextStrikeBuff: false,
       dashTrailTimer: 0,
       burrowDecalTimer: 0,
@@ -356,10 +398,17 @@ export class GameController {
     this.pendingDraftKind = null;
     this.resetOnboardingState();
     this.clearBufferedHitstopInput();
+    this.runId = createRunId();
+    this.layoutSeed = 1 + Math.floor(Math.random() * 0x7ffffffe);
+    this.revivesLeft = upgradeValue(this.meta.upgrades, 'undying');
+    this.lastAshEarned = 0;
 
-    const arena = getArenaLayout(1, 1);
+    const arena = getArenaLayout(1, 1, this.layoutSeed);
     const player = this.createFreshPlayer(this.selectedWeapon, arena);
+    player.gold = upgradeValue(this.meta.upgrades, 'purse');
+    player.ultCharge = upgradeValue(this.meta.upgrades, 'afterglow');
     this.ctx = this.createCombatContext(arena, player);
+    this.recomputePlayerStats(true);
 
     this.enterRoom(1, 1, false);
     this.phase = 'playing';
@@ -382,8 +431,12 @@ export class GameController {
     this.draftState = null;
     this.shopState = null;
     this.clearBufferedHitstopInput();
+    this.runId = saved.runId ?? createRunId();
+    this.layoutSeed = saved.layoutSeed ?? 0;
+    this.revivesLeft = saved.revivesLeft ?? 0;
+    this.lastAshEarned = 0;
 
-    const arena = getArenaLayout(this.act, this.roomInAct);
+    const arena = getArenaLayout(this.act, this.roomInAct, this.layoutSeed);
     const player = this.createFreshPlayer(saved.weaponId, arena);
     player.hp = saved.hp;
     player.maxHp = saved.maxHp;
@@ -398,9 +451,19 @@ export class GameController {
 
     this.ctx = this.createCombatContext(arena, player, { ...saved.telemetry });
     this.recomputePlayerStats(false);
-    this.enterRoom(this.act, this.roomInAct, false);
+    this.enterRoom(this.act, this.roomInAct, false, saved.roomCleared === true);
+    if (saved.roomCleared) {
+      this.ctx.doors = this.buildPortalDoors(saved.doorRewards);
+      this.ctx.doorsOpen = true;
+    }
     this.phase = 'playing';
-    this.setBanner(`继续冒险 · 第 ${this.act} 幕 第 ${this.roomInAct} 室`, PALETTE.gold, 2.4);
+    this.setBanner(
+      saved.roomCleared
+        ? '继续冒险 · 房间已肃清，选择传送门'
+        : `继续冒险 · 第 ${this.act} 幕 第 ${this.roomInAct} 室（从入口开始）`,
+      PALETTE.gold,
+      2.4,
+    );
     this.uiDirty = true;
     return this.getUIState();
   }
@@ -512,6 +575,7 @@ export class GameController {
   public updateSettings(partial: Partial<GameSettings>): UIState {
     this.settings = { ...this.settings, ...partial };
     this.ctx.settings = this.settings;
+    if (partial.godMode !== undefined) this.ctx.stats = this.computeStats(this.ctx.player);
     saveSettings(this.settings);
     this.uiDirty = true;
     return this.getUIState();
@@ -523,6 +587,23 @@ export class GameController {
 
   public getMeta(): MetaProgress {
     return { ...this.meta };
+  }
+
+  /** Buys the next rank of a permanent upgrade. Only available outside a run. */
+  public buyUpgrade(id: string): UIState {
+    const cost = nextUpgradeCost(this.meta.upgrades, id);
+    const canShop = this.phase === 'title' || this.phase === 'game_over' || this.phase === 'victory';
+    if (!canShop || !getUpgradeDef(id) || cost === null || this.meta.ash < cost) {
+      return this.getUIState();
+    }
+    this.meta = {
+      ...this.meta,
+      ash: this.meta.ash - cost,
+      upgrades: { ...this.meta.upgrades, [id]: (this.meta.upgrades[id] ?? 0) + 1 },
+    };
+    saveMeta(this.meta);
+    this.uiDirty = true;
+    return this.getUIState();
   }
 
   public hasSavedRun(): boolean {
@@ -537,7 +618,7 @@ export class GameController {
   private recomputePlayerStats(adjustHpForMaxChange = true): void {
     const p = this.ctx.player;
     const prevMax = p.maxHp;
-    const stats = computePlayerStats(p);
+    const stats = this.computeStats(p);
     this.ctx.stats = stats;
     p.maxHp = stats.maxHp;
     if (adjustHpForMaxChange && stats.maxHp > prevMax) {
@@ -551,10 +632,15 @@ export class GameController {
     p.burrowCooldownMax = stats.burrowCooldown;
   }
 
-  private enterRoom(act: 1 | 2 | 3, roomInAct: number, shouldSave: boolean): void {
+  private enterRoom(
+    act: 1 | 2 | 3,
+    roomInAct: number,
+    shouldSave: boolean,
+    alreadyCleared = false,
+  ): void {
     this.act = act;
     this.roomInAct = roomInAct;
-    const arena = getArenaLayout(act, roomInAct);
+    const arena = getArenaLayout(act, roomInAct, this.layoutSeed);
     this.ctx.arena = arena;
     this.ctx.enemies = [];
     this.splitChildUids.clear();
@@ -594,10 +680,16 @@ export class GameController {
       p.shield = Math.max(p.shield, this.ctx.stats.roomStartShield);
     }
 
-    this.roomCleared = false;
-    this.waveIndex = 0;
+    this.ctx.dodgeWindowTimer = 0;
 
-    if (roomInAct >= 4) {
+    this.roomCleared = alreadyCleared;
+    this.waveIndex = 0;
+    this.roomCheckpoint = this.captureRunState();
+
+    if (alreadyCleared) {
+      this.totalWaves = roomInAct >= 4 ? 1 : getRoomWaveTable(act, roomInAct).waves.length;
+      this.waveIndex = this.totalWaves - 1;
+    } else if (roomInAct >= 4) {
       // Spawn Act Boss immediately!
       this.totalWaves = 1;
       const bossDef = getBossForAct(act);
@@ -711,7 +803,7 @@ export class GameController {
     return undefined;
   }
 
-  private buildPortalDoors(): PortalDoor[] {
+  private buildPortalDoors(fixed?: [DoorRewardType, DoorRewardType]): PortalDoor[] {
     const makeDoor = (side: 'left' | 'right', rewardType: DoorRewardType): PortalDoor => {
       const rect = side === 'left' ? DOOR_LEFT_RECT : DOOR_RIGHT_RECT;
       const meta = DOOR_REWARD_META[rewardType];
@@ -732,6 +824,12 @@ export class GameController {
         ...(synergyHint ? { synergyHint } : {}),
       };
     };
+
+    if (fixed) {
+      const doors = [makeDoor('left', fixed[0]), makeDoor('right', fixed[1])];
+      if (this.roomInAct === 3) doors[1].sublabel = `${doors[1].sublabel} → 迎战首领`;
+      return doors;
+    }
 
     const elements: DoorRewardType[] = ['ember', 'volt', 'frost', 'blood'];
     const hpRatio = this.ctx.player.hp / this.ctx.player.maxHp;
@@ -791,18 +889,43 @@ export class GameController {
 
     this.ctx.doors = this.buildPortalDoors();
     this.ctx.doorsOpen = true;
+    this.persistRunState();
     this.setBanner('房间清空！踏入上方传送门选择下一份奖励', PALETTE.gold, 3.2);
     this.uiDirty = true;
+  }
+
+  private finishRun(victory: boolean): void {
+    clearSavedRun();
+    this.roomCheckpoint = null;
+    const ashBefore = this.meta.ash;
+    this.meta = recordRunToMeta(this.meta, this.buildRunRecord(victory));
+    this.lastAshEarned = this.meta.ash - ashBefore;
+    if (!victory && this.settings.godMode) {
+      this.meta = { ...this.meta, assistDeaths: this.meta.assistDeaths + 1 };
+      saveMeta(this.meta);
+    }
+  }
+
+  /** Undying Ember: spend a revive instead of ending the run. */
+  private tryRevive(): boolean {
+    if (this.revivesLeft <= 0) return false;
+    this.revivesLeft -= 1;
+    const p = this.ctx.player;
+    p.alive = true;
+    p.hp = Math.max(1, Math.round(p.maxHp * 0.4));
+    p.iframeTimer = 1.6;
+    this.ctx.projectiles = this.ctx.projectiles.filter((pr) => pr.owner !== 'enemy');
+    this.ctx.hazards = this.ctx.hazards.filter((h) => h.owner !== 'enemy');
+    this.ctx.events.push({ type: 'revive', x: p.x, y: p.y });
+    this.setBanner('不灭余烬 · 你从灰烬中重燃！', PALETTE.emberHot, 2.4);
+    return true;
   }
 
   private handleRunVictory(): void {
     this.phase = 'victory';
     this.ctx.doorsOpen = false;
     this.ctx.doors = [];
-    clearSavedRun();
-
-    const record = this.buildRunRecord(true);
-    this.meta = recordRunToMeta(this.meta, record);
+    this.finishRun(true);
 
     this.ctx.events.push({
       type: 'victory',
@@ -815,10 +938,7 @@ export class GameController {
   private handleRunDefeat(): void {
     this.phase = 'game_over';
     this.ctx.doorsOpen = false;
-    clearSavedRun();
-
-    const record = this.buildRunRecord(false);
-    this.meta = recordRunToMeta(this.meta, record);
+    this.finishRun(false);
 
     this.ctx.events.push({
       type: 'game_over',
@@ -831,7 +951,7 @@ export class GameController {
 
   private buildRunRecord(victory: boolean): RunRecord {
     return {
-      id: `run_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      id: this.runId,
       timestamp: Date.now(),
       weaponId: this.ctx.player.weaponId,
       victory,
@@ -844,6 +964,11 @@ export class GameController {
       perfectDodges: this.ctx.telemetry.perfectDodges,
       kills: this.ctx.telemetry.kills,
       durationSec: Math.round(this.ctx.telemetry.elapsedSeconds),
+      ashEarned: computeAshReward(
+        this.ctx.telemetry.roomsCleared,
+        this.ctx.telemetry.kills,
+        victory || this.endlessLoop > 0,
+      ),
     };
   }
 
@@ -1363,9 +1488,19 @@ export class GameController {
     }
   }
 
+  /**
+   * Mid-fight saves write the room-entrance checkpoint, and cleared rooms are saved as cleared.
+   * Saving live gold next to a room that respawns would let players farm it by quitting.
+   */
   private persistRunState(): void {
+    const data = this.roomCleared ? this.captureRunState() : this.roomCheckpoint;
+    if (data) saveRun(data);
+  }
+
+  private captureRunState(): SavedRunData {
     const p = this.ctx.player;
-    const data: SavedRunData = {
+    const [left, right] = this.ctx.doors;
+    return {
       version: 1,
       savedAt: Date.now(),
       weaponId: p.weaponId,
@@ -1385,8 +1520,12 @@ export class GameController {
       weaponMods: [...p.weaponMods],
       activeRelics: [...p.activeRelics],
       telemetry: { ...this.ctx.telemetry },
+      runId: this.runId,
+      layoutSeed: this.layoutSeed,
+      revivesLeft: this.revivesLeft,
+      roomCleared: this.roomCleared,
+      ...(left && right ? { doorRewards: [left.rewardType, right.rewardType] } : {}),
     };
-    saveRun(data);
   }
 
   public tick(rawDtInput: number, input: InputState = EMPTY_INPUT): TickResult {
@@ -1458,7 +1597,7 @@ export class GameController {
     }
 
     const simDt = rawDt * this.ctx.timeScale;
-    this.ctx.stats = computePlayerStats(this.ctx.player);
+    this.ctx.stats = this.computeStats(this.ctx.player);
 
     // 1. Player combat & movement
     updatePlayerCombat(this.ctx, simDt, rawDt, effectiveInput);
@@ -1512,7 +1651,7 @@ export class GameController {
     this.eclipseIntensity += (targetEclipse - this.eclipseIntensity) * Math.min(1, rawDt * 2.5);
 
     // Check player death
-    if (!this.ctx.player.alive) {
+    if (!this.ctx.player.alive && !this.tryRevive()) {
       this.handleRunDefeat();
       return {
         snapshot: this.getSnapshot(),
@@ -1633,7 +1772,7 @@ export class GameController {
 
   public getUIState(): UIState {
     const p = this.ctx.player;
-    const liveStats = computePlayerStats(p);
+    const liveStats = this.computeStats(p);
     const dashCdRatio =
       p.dashCharges >= p.maxDashCharges
         ? 1
@@ -1696,6 +1835,9 @@ export class GameController {
           }
         : null,
       telemetry: { ...this.ctx.telemetry },
+      revivesLeft: this.revivesLeft,
+      lastAshEarned: this.lastAshEarned,
+      godModeReduction: this.settings.godMode ? godModeReduction(this.meta.assistDeaths) : 0,
       hasSavedRun: storageHasSavedRun(),
       meta: this.getMeta(),
       settings: this.getSettings(),

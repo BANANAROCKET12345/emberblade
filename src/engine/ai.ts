@@ -7,6 +7,7 @@ import {
   Vec2,
 } from '../types';
 import {
+  angleDiff,
   applyDamageToPlayer,
   CombatContext,
   distSq,
@@ -374,13 +375,20 @@ function updateStandardEnemy(
   const spd = def.speed * speedMult * (enemy.elite ? 1.12 : 1.0);
 
   if (enemy.state === 'chase' || enemy.state === 'idle') {
-    enemy.facing = angleToPlayer;
+    if (enemy.defId === 'warden') {
+      // Turns slowly so a quick player can slip behind the shield
+      const turn = 1.9 * dt;
+      const diff = angleDiff(angleToPlayer, enemy.facing);
+      enemy.facing += Math.max(-turn, Math.min(turn, diff));
+    } else {
+      enemy.facing = angleToPlayer;
+    }
     enemy.stateTimer += dt;
 
     let moveDirX = 0;
     let moveDirY = 0;
 
-    if (enemy.defId === 'acolyte') {
+    if (enemy.defId === 'acolyte' || enemy.defId === 'bomber' || enemy.defId === 'wraith') {
       if (dist > def.preferredRange + 28) {
         moveDirX = Math.cos(angleToPlayer);
         moveDirY = Math.sin(angleToPlayer);
@@ -407,12 +415,15 @@ function updateStandardEnemy(
     const steered = steerAroundObstacles(ctx, enemy, moveDirX * spd, moveDirY * spd);
     moveEnemy(ctx, enemy, steered.x, steered.y, dt);
 
-    const readyToAttack = dist <= def.attackRange && enemy.stateTimer >= enemy.stateDuration;
+    const facingPlayer =
+      enemy.defId !== 'warden' || Math.abs(angleDiff(angleToPlayer, enemy.facing)) < 0.45;
+    const readyToAttack =
+      facingPlayer && dist <= def.attackRange && enemy.stateTimer >= enemy.stateDuration;
     if (readyToAttack) {
       enemy.state = 'windup';
       enemy.stateTimer = 0;
       enemy.stateDuration = def.windup / Math.max(0.75, speedMult);
-      enemy.facing = angleToPlayer;
+      if (enemy.defId !== 'warden') enemy.facing = angleToPlayer;
       enemy.targetX = p.x;
       enemy.targetY = p.y;
 
@@ -495,6 +506,84 @@ function updateStandardEnemy(
           owner: 'enemy',
           triggered: false,
           color: PALETTE.ember,
+          sourceUid: enemy.uid,
+        });
+      } else if (enemy.defId === 'bomber') {
+        // Lead the player's movement, then bracket both sides
+        const lead = 0.55;
+        const moving = Math.hypot(p.vx, p.vy) > 40;
+        const heading = moving ? Math.atan2(p.vy, p.vx) : angleToPlayer;
+        const cx = p.x + (moving ? p.vx * lead : 0);
+        const cy = p.y + (moving ? p.vy * lead : 0);
+        for (let i = -1; i <= 1; i++) {
+          const spot = resolveArenaPosition(
+            cx + Math.cos(heading + Math.PI * 0.5) * i * 92,
+            cy + Math.sin(heading + Math.PI * 0.5) * i * 92,
+            20,
+            ctx.arena,
+          );
+          ctx.hazards.push({
+            id: ctx.nextEntityId++,
+            kind: 'circle',
+            x: spot.x,
+            y: spot.y,
+            radius: enemy.elite ? 54 : 46,
+            angle: 0,
+            length: 0,
+            telegraphDuration: enemy.stateDuration + 0.35 + Math.abs(i) * 0.16,
+            activeDuration: 0.14,
+            age: 0,
+            damage: dmg,
+            owner: 'enemy',
+            triggered: false,
+            color: PALETTE.ember,
+            sourceUid: enemy.uid,
+          });
+        }
+      } else if (enemy.defId === 'warden') {
+        ctx.hazards.push({
+          id: ctx.nextEntityId++,
+          kind: 'line',
+          x: enemy.x,
+          y: enemy.y,
+          radius: enemy.radius,
+          width: enemy.radius * 2.2,
+          angle: enemy.facing,
+          length: 150,
+          telegraphDuration: enemy.stateDuration,
+          activeDuration: 0.08,
+          age: 0,
+          damage: 0, // Contact during the shield bash deals the damage
+          owner: 'enemy',
+          triggered: true,
+          color: PALETTE.volt,
+          sourceUid: enemy.uid,
+        });
+      } else if (enemy.defId === 'wraith') {
+        const behind = p.aimAngle + Math.PI;
+        const dest = resolveArenaPosition(
+          p.x + Math.cos(behind) * 74,
+          p.y + Math.sin(behind) * 74,
+          enemy.radius,
+          ctx.arena,
+        );
+        enemy.targetX = dest.x;
+        enemy.targetY = dest.y;
+        ctx.hazards.push({
+          id: ctx.nextEntityId++,
+          kind: 'circle',
+          x: dest.x,
+          y: dest.y,
+          radius: 82,
+          angle: 0,
+          length: 0,
+          telegraphDuration: enemy.stateDuration + 0.1,
+          activeDuration: 0.12,
+          age: 0,
+          damage: dmg,
+          owner: 'enemy',
+          triggered: false,
+          color: PALETTE.crimson,
           sourceUid: enemy.uid,
         });
       } else if (enemy.defId === 'obelisk') {
@@ -581,6 +670,30 @@ function updateStandardEnemy(
             8,
           );
         }
+      } else if (enemy.defId === 'wraith') {
+        ctx.events.push({
+          type: 'blink',
+          x: enemy.x,
+          y: enemy.y,
+          toX: enemy.targetX,
+          toY: enemy.targetY,
+        });
+        enemy.x = enemy.targetX;
+        enemy.y = enemy.targetY;
+        enemy.facing = Math.atan2(p.y - enemy.y, p.x - enemy.x);
+        const offsets = enemy.elite ? [-0.4, 0, 0.4] : [-0.3, 0.3];
+        for (const offset of offsets) {
+          spawnEnemyProjectile(
+            ctx,
+            enemy.x,
+            enemy.y,
+            enemy.facing + Math.PI + offset,
+            def.projectileSpeed ?? 270,
+            dmg * 0.7,
+            PALETTE.crimson,
+            8,
+          );
+        }
       } else if (enemy.defId === 'crusher') {
         pushDecal(ctx, 'crater', enemy.x, enemy.y, 76, 0, 0.55);
         if (enemy.elite) {
@@ -633,6 +746,12 @@ function updateStandardEnemy(
           color: PALETTE.gold,
         });
         return;
+      }
+    } else if (enemy.defId === 'warden') {
+      moveEnemy(ctx, enemy, Math.cos(enemy.facing) * 420, Math.sin(enemy.facing) * 420, dt);
+      const hitR = enemy.radius + p.radius + 4;
+      if (distSq(enemy.x, enemy.y, p.x, p.y) <= hitR * hitR) {
+        applyDamageToPlayer(ctx, dmg, enemy.x, enemy.y);
       }
     } else if (enemy.defId === 'splitter') {
       // Leap smoothly toward targetX/Y

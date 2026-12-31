@@ -161,6 +161,36 @@ const DEFAULT_DOORS = {
   right: DOOR_RIGHT_RECT,
 };
 
+function makeLayout(
+  id: string,
+  name: string,
+  act: 1 | 2 | 3,
+  enemySpawns: ArenaLayoutDef['enemySpawns'],
+  pillars: ArenaLayoutDef['pillars'],
+): ArenaLayoutDef {
+  const theme = ACT_THEMES[act];
+  return {
+    id,
+    name,
+    act,
+    isBossArena: false,
+    width: ARENA_WIDTH,
+    height: ARENA_HEIGHT,
+    wallThickness: ARENA_WALL,
+    topWallThickness: ARENA_TOP_WALL,
+    floorTone: theme.floorTone,
+    floorAccent: theme.floorAccent,
+    tileTone: theme.tileTone,
+    ambientGlow: theme.ambientGlow,
+    playerSpawn: { x: 480, y: 500 },
+    bossSpawn: { x: 480, y: 200 },
+    enemySpawns,
+    pillars,
+    braziers: makeWallBraziers(theme.brazierColor),
+    doors: DEFAULT_DOORS,
+  };
+}
+
 /**
  * Distinct combat & boss arenas on the canonical 960 x 600 grid.
  * Pillars are carefully spaced for crisp line-of-sight cover, dash weaving,
@@ -305,19 +335,103 @@ export const ARENA_LAYOUTS: ArenaLayoutDef[] = [
     braziers: makeWallBraziers(ACT_THEMES[3].brazierColor),
     doors: DEFAULT_DOORS,
   },
+
+  // Act-specific rooms
+  makeLayout('broken_nave', '断柱斜廊', 1, [
+    { x: 130, y: 300 },
+    { x: 380, y: 150 },
+    { x: 600, y: 170 },
+    { x: 820, y: 220 },
+    { x: 830, y: 420 },
+    { x: 600, y: 420 },
+    { x: 300, y: 420 },
+    { x: 480, y: 190 },
+  ], [
+    { id: 'broken_nave_0', x: 214, y: 176, width: 48, height: 48, kind: 'pillar' },
+    { id: 'broken_nave_1', x: 456, y: 268, width: 48, height: 48, kind: 'pillar' },
+    { id: 'broken_nave_2', x: 698, y: 360, width: 48, height: 48, kind: 'pillar' },
+  ]),
+  makeLayout('ember_gauntlet', '焦铁夹道', 1, [
+    { x: 160, y: 160 },
+    { x: 480, y: 140 },
+    { x: 800, y: 160 },
+    { x: 160, y: 330 },
+    { x: 800, y: 330 },
+    { x: 480, y: 310 },
+    { x: 330, y: 170 },
+    { x: 640, y: 170 },
+  ], [
+    { id: 'ember_gauntlet_0', x: 290, y: 226, width: 124, height: 34, kind: 'pillar' },
+    { id: 'ember_gauntlet_1', x: 546, y: 366, width: 124, height: 34, kind: 'pillar' },
+  ]),
+  makeLayout('storm_conduits', '四极导雷阵', 2, [
+    { x: 180, y: 160 },
+    { x: 780, y: 160 },
+    { x: 150, y: 340 },
+    { x: 810, y: 340 },
+    { x: 480, y: 300 },
+    { x: 360, y: 190 },
+    { x: 600, y: 190 },
+    { x: 480, y: 130 },
+  ], [
+    { id: 'storm_conduits_0', x: 458, y: 176, width: 44, height: 44, kind: 'statue' },
+    { id: 'storm_conduits_1', x: 288, y: 288, width: 44, height: 44, kind: 'statue' },
+    { id: 'storm_conduits_2', x: 628, y: 288, width: 44, height: 44, kind: 'statue' },
+    { id: 'storm_conduits_3', x: 458, y: 392, width: 44, height: 44, kind: 'statue' },
+  ]),
+  makeLayout('moon_cloister', '血月回廊', 3, [
+    { x: 130, y: 150 },
+    { x: 340, y: 150 },
+    { x: 620, y: 150 },
+    { x: 830, y: 150 },
+    { x: 130, y: 310 },
+    { x: 340, y: 310 },
+    { x: 620, y: 310 },
+    { x: 830, y: 310 },
+  ], [
+    { id: 'moon_cloister_0', x: 208, y: 196, width: 42, height: 42, kind: 'pillar' },
+    { id: 'moon_cloister_1', x: 459, y: 196, width: 42, height: 42, kind: 'statue' },
+    { id: 'moon_cloister_2', x: 710, y: 196, width: 42, height: 42, kind: 'pillar' },
+    { id: 'moon_cloister_3', x: 208, y: 366, width: 42, height: 42, kind: 'pillar' },
+    { id: 'moon_cloister_4', x: 459, y: 366, width: 42, height: 42, kind: 'statue' },
+    { id: 'moon_cloister_5', x: 710, y: 366, width: 42, height: 42, kind: 'pillar' },
+  ]),
 ];
+
+/** Combat-room pool per act; a run's layoutSeed picks three distinct rooms from it. */
+const ACT_LAYOUT_POOLS: Record<1 | 2 | 3, string[]> = {
+  1: ['crypt_twin_pillars', 'sanctum_four_pillars', 'broken_nave', 'ember_gauntlet'],
+  2: ['altar_crucible', 'storm_conduits', 'sanctum_four_pillars', 'ember_gauntlet'],
+  3: ['moon_cloister', 'altar_crucible', 'broken_nave', 'crypt_twin_pillars', 'storm_conduits'],
+};
+
+function pickLayout(act: 1 | 2 | 3, roomInAct: number, seed: number): ArenaLayoutDef {
+  // Seed 0 keeps the original fixed order; the opening room is always the open tutorial hall
+  if (seed <= 0 || (act === 1 && roomInAct === 1)) {
+    return ARENA_LAYOUTS[(roomInAct - 1 + (act - 1)) % 3];
+  }
+  const pool = ACT_LAYOUT_POOLS[act].filter((id) => act !== 1 || id !== 'crypt_twin_pillars');
+  let state = (seed * 7919 + act * 104729) >>> 0;
+  for (let i = pool.length - 1; i > 0; i--) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const j = Math.floor((state / 4294967296) * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const id = pool[(roomInAct - 1) % pool.length];
+  return ARENA_LAYOUTS.find((l) => l.id === id) ?? ARENA_LAYOUTS[0];
+}
 
 /**
  * Returns an Act-themed ArenaLayoutDef for any (act, roomInAct) pair.
  * roomInAct === 4 is always the Act Boss Arena.
  */
-export function getArenaLayout(act: 1 | 2 | 3, roomInAct: number): ArenaLayoutDef {
+export function getArenaLayout(act: 1 | 2 | 3, roomInAct: number, layoutSeed = 0): ArenaLayoutDef {
   const theme = ACT_THEMES[act];
   const isBoss = roomInAct >= 4;
 
   const base = isBoss
     ? ARENA_LAYOUTS[3]
-    : ARENA_LAYOUTS[(roomInAct - 1 + (act - 1)) % 3];
+    : pickLayout(act, roomInAct, layoutSeed);
 
   return {
     ...base,

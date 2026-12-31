@@ -6,6 +6,16 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%23ff2a4b'/%3E%3Cpath d='M4 25 28 7' stroke='%23fff3df' stroke-width='3'/%3E%3C/svg%3E" />
+    <style>
+      html { background: #0c0909; }
+      .boot-screen { position: fixed; inset: 0; z-index: 99; display: grid; place-content: center; justify-items: center; gap: 12px; background: #0c0909; color: #b9ab9c; font: 14px system-ui, sans-serif; transition: opacity 0.5s; }
+      .boot-screen strong { font-size: 28px; letter-spacing: 0.12em; color: #ff5a72; }
+      .boot-moon { width: 44px; height: 44px; border-radius: 50%; background: #ff2a4b; box-shadow: 0 0 34px #ff2a4b99; }
+      .boot-screen.done { opacity: 0; pointer-events: none; }
+      @media (prefers-reduced-motion: no-preference) { .boot-moon { animation: boot 1.6s ease-in-out infinite alternate; } }
+      @keyframes boot { to { opacity: 0.45; } }
+    </style>
     <title>EMBERBLADE · 血月烬刃</title>
     <meta
       name="description"
@@ -17,6 +27,12 @@
     <meta name="theme-color" content="#110E0E" />
   </head>
   <body>
+    <div id="boot-screen" class="boot-screen" role="status">
+      <span class="boot-moon" aria-hidden="true"></span>
+      <strong>血月烬刃</strong>
+      <span id="boot-text">正在点燃火盆…首次进入需要几秒</span>
+      <noscript>需要启用 JavaScript 才能游玩</noscript>
+    </div>
     <main id="game-shell" class="game-shell">
       <div id="arena-stage" class="arena-stage">
         <canvas
@@ -35,6 +51,8 @@
             <span id="hud-room-badge" class="hud-pill hud-room-pill">ACT I · 1-1</span>
             <span id="hud-wave-badge" class="hud-pill hud-wave-pill">波次 1/2</span>
             <span id="hud-weapon-badge" class="hud-pill hud-weapon-pill">断月太刀</span>
+            <span id="hud-revive-badge" class="hud-pill hud-revive-pill" title="不灭余烬：剩余复活次数" hidden></span>
+            <span id="hud-assist-badge" class="hud-pill hud-assist-pill" title="神力模式：受到的伤害降低" hidden></span>
           </div>
 
           <div class="hud-vitals-card">
@@ -296,13 +314,23 @@
               <button id="btn-start-run" type="button" class="btn btn-crimson btn-hero">
                 踏入血月地牢 START
               </button>
-              <button id="btn-title-codex" type="button" class="btn btn-stone">图鉴 CODEX</button>
-              <button id="btn-title-settings" type="button" class="btn btn-stone">设置 SETTINGS</button>
+              <button id="btn-title-altar" type="button" class="btn btn-stone btn-altar">
+                血烬祭坛 <span id="title-ash" class="ash-count">0</span>
+              </button>
+              <button id="btn-title-codex" type="button" class="btn btn-stone">图鉴</button>
+              <button id="btn-title-settings" type="button" class="btn btn-stone">设置</button>
             </div>
 
             <div id="title-records" class="records-strip" aria-label="个人战绩"></div>
 
-            <footer class="title-controls-strip desktop-only">
+            <footer class="title-controls-strip pad-only">
+              <span><kbd>左摇杆</kbd> 移动</span>
+              <span><kbd>X</kbd> / <kbd>RT</kbd> 斩击弹反</span>
+              <span><kbd>A</kbd> / <kbd>LB</kbd> 冲刺</span>
+              <span><kbd>B</kbd> / <kbd>LT</kbd> 潜地</span>
+              <span><kbd>Y</kbd> 奥义</span>
+            </footer>
+            <footer class="title-controls-strip desktop-only key-only">
               <span><kbd>WASD</kbd> 移动</span>
               <span><kbd>左键</kbd> / <kbd>J</kbd> 斩击与弹反</span>
               <span><kbd>右键</kbd> / <kbd>K</kbd> 潜地破土</span>
@@ -418,6 +446,12 @@
 
             <div id="end-telemetry" class="telemetry-grid"></div>
             <div id="end-build-list" class="end-build-list"></div>
+            <div class="end-ash">
+              <span>本局获得血烬 <strong id="end-ash-earned">+0</strong></span>
+              <button id="btn-end-altar" type="button" class="btn btn-stone btn-altar">
+                前往祭坛 <span id="end-ash" class="ash-count">0</span>
+              </button>
+            </div>
 
             <div class="end-actions">
               <button id="btn-end-endless" type="button" class="btn btn-gold" hidden>
@@ -472,6 +506,23 @@
         </div>
       </dialog>
 
+      <!-- Native Modal Dialog: Blood Ash Altar (permanent upgrades) -->
+      <dialog id="dialog-altar" class="game-dialog dialog-altar" closedby="any" aria-labelledby="altar-dialog-title">
+        <div class="dialog-shell">
+          <header class="dialog-header">
+            <div>
+              <h2 id="altar-dialog-title" class="dialog-title">血烬祭坛</h2>
+              <p class="altar-lead">每次出征都会留下血烬，用它换取永久强化。</p>
+            </div>
+            <div class="altar-wallet">血烬 <strong id="altar-ash">0</strong></div>
+            <form method="dialog">
+              <button type="submit" class="dialog-close-btn" aria-label="关闭祭坛">✕</button>
+            </form>
+          </header>
+          <div id="altar-list" class="dialog-body altar-list"></div>
+        </div>
+      </dialog>
+
       <!-- Native Modal Dialog: Settings -->
       <dialog id="dialog-settings" class="game-dialog dialog-settings" closedby="any" aria-labelledby="settings-dialog-title">
         <div class="dialog-shell">
@@ -516,7 +567,35 @@
             </section>
 
             <section class="settings-group">
+              <h3 class="settings-group-title">画面</h3>
+              <div class="setting-segmented-row">
+                <div class="setting-segmented-header">
+                  <span id="quality-label">3D 画质</span>
+                  <small class="setting-segmented-hint">自动会按实际帧率调节</small>
+                </div>
+                <div id="set-quality" class="segmented-control" role="radiogroup" aria-labelledby="quality-label">
+                  <button type="button" class="segmented-btn" role="radio" aria-checked="true" data-quality="auto">自动</button>
+                  <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-quality="low">低</button>
+                  <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-quality="medium">中</button>
+                  <button type="button" class="segmented-btn" role="radio" aria-checked="false" data-quality="high">高</button>
+                </div>
+              </div>
+              <label class="setting-toggle-row" for="set-reduce-flash">
+                <span>减少闪光（光敏友好）</span>
+                <input id="set-reduce-flash" type="checkbox" class="toggle-input" />
+              </label>
+              <label class="setting-toggle-row" for="set-contrast">
+                <span>高对比弹幕（白芯红边，预警加亮）</span>
+                <input id="set-contrast" type="checkbox" class="toggle-input" />
+              </label>
+            </section>
+
+            <section class="settings-group">
               <h3 class="settings-group-title">动作打击与战斗辅助</h3>
+              <label class="setting-toggle-row" for="set-god">
+                <span>神力模式（减伤 <strong id="god-pct">20%</strong>，每次倒下再 +2%，上限 60%）</span>
+                <input id="set-god" type="checkbox" class="toggle-input" />
+              </label>
               <label class="setting-toggle-row" for="set-shake">
                 <span>镜头震动（Screen Shake）</span>
                 <input id="set-shake" type="checkbox" class="toggle-input" checked />
@@ -588,6 +667,12 @@
                 <li><span>幻影冲刺 &amp; 完美闪避子弹时间</span><span><kbd>Space</kbd> / <kbd>Shift</kbd></span></li>
                 <li><span>血月奥义（清弹全屏重斩）</span><span><kbd>Q</kbd></span></li>
                 <li><span>快速选门 / 暂停 / 重开</span><span><kbd>1</kbd><kbd>2</kbd> 选门 · <kbd>Esc</kbd>/<kbd>P</kbd> 暂停 · <kbd>R</kbd> 重开</span></li>
+              </ul>
+              <ul class="controls-legend-list desktop-only pad-legend">
+                <li><span>手柄：移动 / 瞄准</span><span><kbd>左摇杆</kbd> / <kbd>右摇杆</kbd>（不推则自动索敌）</span></li>
+                <li><span>手柄：斩击弹反 / 冲刺</span><span><kbd>X</kbd> <kbd>RT</kbd> / <kbd>A</kbd> <kbd>LB</kbd> <kbd>RB</kbd></span></li>
+                <li><span>手柄：潜地 / 奥义</span><span><kbd>B</kbd> <kbd>LT</kbd> / <kbd>Y</kbd></span></li>
+                <li><span>手柄：选门 / 暂停</span><span><kbd>十字键 ← →</kbd> / <kbd>Start</kbd></span></li>
               </ul>
               <ul class="controls-legend-list touch-only">
                 <li><span>移动角色</span><span>左下虚拟摇杆（支持多指同步操作）</span></li>

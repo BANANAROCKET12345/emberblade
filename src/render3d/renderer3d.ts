@@ -1,0 +1,825 @@
+import * as THREE from 'three';
+import { AimTarget, GameRenderer } from '../render/gameRenderer';
+import { ARENA_HEIGHT, ARENA_WIDTH, CombatEvent, ElementId, EnemyInstance, GameSettings, PALETTE, QualityPreset, RenderSnapshot, Vec2 } from '../types';
+import { BurstOptions, CombatEffects } from './effects';
+import { Environment } from './environment';
+import { EnemyModel, HeroModel } from './models';
+import { Overlay } from './overlay';
+import { GradeState, PostPipeline, PostQuality } from './post';
+import { clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
+
+type Tier = Exclude<QualityPreset, 'auto'>;
+
+interface TierDef extends PostQuality {
+  maxDpr: number;
+  shadow: number;
+  lights: number;
+  reflection: number;
+  texture: number;
+  particles: number;
+}
+
+const TIERS: Record<Tier, TierDef> = {
+  high: { maxDpr: 1.5, samples: 4, bloom: true, dofTaps: 28, shaftSteps: 18, shaftOcclusion: true, shadow: 2048, lights: 6, reflection: 0.6, texture: 1024, particles: 1100 },
+  medium: { maxDpr: 1.15, samples: 2, bloom: true, dofTaps: 14, shaftSteps: 10, shaftOcclusion: true, shadow: 1024, lights: 4, reflection: 0.4, texture: 512, particles: 700 },
+  low: { maxDpr: 0.8, samples: 0, bloom: true, dofTaps: 0, shaftSteps: 6, shaftOcclusion: false, shadow: 1024, lights: 2, reflection: 0, texture: 512, particles: 350 },
+};
+
+const ELEMENT_COLORS: Record<ElementId, string> = { ember: PALETTE.ember, volt: PALETTE.volt, frost: PALETTE.frost, blood: PALETTE.crimsonBright };
+const FOV = 30;
+const TILT = (56 * Math.PI) / 180;
+const MOON = new THREE.Vector3(-0.42, 0.78, -0.46).normalize();
+
+/** Software rasterisers cannot run this renderer at a playable speed. */
+function isSoftwareGl(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  return /swiftshader|llvmpipe|softpipe|basic render/i.test(name);
+}
+
+export interface Renderer3DOptions {
+  settings: GameSettings;
+  mobile: boolean;
+  /** Run even on a software rasteriser. */
+  force?: boolean;
+  onLost: () => void;
+}
+
+export class Renderer3D implements GameRenderer {
+  private readonly glCanvas: HTMLCanvasElement;
+  private readonly gl: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera(FOV, 1.6, 0.5, 90);
+  private readonly mirror = new THREE.PerspectiveCamera(FOV, 1.6, 0.5, 90);
+  private readonly moon = new THREE.DirectionalLight('#ffffff', 2.4);
+  private readonly hemi = new THREE.HemisphereLight('#ffffff', '#222222', 0.9);
+  private readonly heroLight = new THREE.PointLight('#ffd9b0', 5, 6.5, 1.6);
+  private readonly burstLight = new THREE.PointLight('#ffffff', 0, 11, 1.4);
+  private readonly hero = new HeroModel();
+  private readonly overlay: Overlay;
+  private readonly envMap: THREE.WebGLRenderTarget;
+  private readonly enemies = new Map<number, EnemyModel>();
+  private dying: EnemyModel[] = [];
+
+  private tier: Tier = 'high';
+  private env!: Environment;
+  private fx!: CombatEffects;
+  private post!: PostPipeline;
+  private mirrorRT: THREE.WebGLRenderTarget | null = null;
+
+  private width = 1;
+  private height = 1;
+  private overlayDpr = 1;
+  private settings: GameSettings;
+  private mobile: boolean;
+  private time = 0;
+  private readonly calmMotion: boolean;
+
+  private readonly camTarget = new THREE.Vector3();
+  private readonly camOffset = new THREE.Vector3(0, 20, 14);
+  private snapCamera = true;
+  private portraitShift = -0.03;
+  private trauma = 0;
+  private punch = 0;
+  private focusTimer = 0;
+  private flashAmount = 0;
+  private edgeAmount = 0;
+  private aberration = 0;
+  private fade = 0;
+  private roomKey = '';
+  private lastX = 0;
+  private lastZ = 0;
+  private stepDist = 0;
+  private emberClock = 0;
+
+  // Adaptive resolution
+  private scale = 1;
+  private slowTime = 0;
+  private frameAvg = 1 / 60;
+  private warmup = 1.5;
+
+  private readonly grade: GradeState = {
+    time: 0, focus: new THREE.Vector3(), blur: 0, flash: new THREE.Color(), flashAmount: 0, edge: new THREE.Color(), edgeAmount: 0,
+    desaturate: 0, aberration: 0, fade: 0, haze: new THREE.Color(), shaft: new THREE.Color(), shaftPower: 1,
+  };
+
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly options: Renderer3DOptions) {
+    this.settings = { ...options.settings };
+    this.mobile = options.mobile;
+    this.calmMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+    this.glCanvas = document.createElement('canvas');
+    this.glCanvas.className = 'gl-canvas';
+    this.glCanvas.setAttribute('aria-hidden', 'true');
+    this.gl = new THREE.WebGLRenderer({ canvas: this.glCanvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+    if (!options.force && isSoftwareGl(this.gl.getContext())) {
+      this.gl.dispose();
+      throw new Error('Software WebGL: using the 2D renderer');
+    }
+    this.gl.toneMapping = THREE.NoToneMapping;
+    this.gl.shadowMap.enabled = true;
+    this.gl.shadowMap.type = THREE.PCFShadowMap;
+    this.gl.shadowMap.autoUpdate = false;
+    this.gl.info.autoReset = false;
+
+    this.camera.layers.enable(1);
+    this.scene.background = new THREE.Color('#05070a');
+    this.envMap = this.bakeEnvironmentMap();
+    this.scene.environment = this.envMap.texture;
+    this.scene.environmentIntensity = 0.5;
+
+    this.moon.position.copy(MOON).multiplyScalar(24);
+    this.moon.castShadow = true;
+    const sc = this.moon.shadow.camera;
+    sc.left = -14;
+    sc.right = 14;
+    sc.top = 11;
+    sc.bottom = -11;
+    sc.near = 4;
+    sc.far = 44;
+    this.moon.shadow.bias = -0.0006;
+    this.moon.shadow.normalBias = 0.03;
+    this.scene.add(this.moon, this.moon.target, this.hemi, this.heroLight, this.burstLight, this.hero.root);
+
+    this.tier = this.pickTier();
+    this.build();
+
+    // Taking the 2D context last keeps the canvas usable by the fallback if anything above throws
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D overlay context unavailable');
+    this.overlay = new Overlay(ctx);
+    canvas.parentElement?.insertBefore(this.glCanvas, canvas);
+    canvas.classList.add('is-overlay');
+    this.glCanvas.addEventListener('webglcontextlost', this.handleLost);
+    this.setSettings(options.settings);
+    this.resize();
+  }
+
+  private readonly handleLost = (e: Event): void => {
+    e.preventDefault();
+    this.options.onLost();
+  };
+
+  get info(): { tier: Tier; scale: number; calls: number; triangles: number; frameMs: number } {
+    return { tier: this.tier, scale: this.scale, calls: this.gl.info.render.calls, triangles: this.gl.info.render.triangles, frameMs: this.frameAvg * 1000 };
+  }
+
+  private pickTier(): Tier {
+    if (this.settings.quality !== 'auto') return this.settings.quality;
+    return this.mobile ? 'medium' : 'high';
+  }
+
+  /** Small studio of soft panels, so metal has something believable to reflect. */
+  private bakeEnvironmentMap(): THREE.WebGLRenderTarget {
+    const s = new THREE.Scene();
+    s.background = new THREE.Color('#0b1016');
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const mats: THREE.Material[] = [];
+    const panel = (color: string, power: number, w: number, h: number, p: [number, number, number]) => {
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide });
+      const m = new THREE.Mesh(geo, mat);
+      mats.push(mat);
+      m.position.set(...p);
+      m.scale.set(w, h, 1);
+      m.lookAt(0, 0, 0);
+      s.add(m);
+    };
+    panel('#b9d4ec', 5, 7, 4, [-5, 9, -6]);
+    panel('#ff9a55', 6, 2, 3, [9, 1.5, -3]);
+    panel('#ff8040', 5, 2, 3, [-9, 1.5, 3]);
+    panel('#5d7690', 1.6, 14, 3, [0, 3, 10]);
+    panel('#2a201b', 1, 20, 20, [0, -8, 0]);
+    const pmrem = new THREE.PMREMGenerator(this.gl);
+    const rt = pmrem.fromScene(s, 0.05);
+    pmrem.dispose();
+    geo.dispose();
+    mats.forEach((m) => m.dispose());
+    return rt;
+  }
+
+  private build(): void {
+    const q = TIERS[this.tier];
+    if (this.env) {
+      this.env.root.removeFromParent();
+      this.fx.root.removeFromParent();
+      this.env.dispose();
+      this.fx.dispose();
+      this.post.dispose();
+      this.mirrorRT?.dispose();
+    }
+    this.env = new Environment(q.texture, Math.min(8, this.gl.capabilities.getMaxAnisotropy()), q.lights);
+    this.fx = new CombatEffects(this.env.noise, q.particles);
+    this.fx.highContrast = this.settings.highContrastBullets;
+    this.post = new PostPipeline(this.gl, this.env.noise, this.env.pillarBoxes, MOON, q);
+    this.scene.add(this.env.root, this.fx.root);
+    this.mirrorRT = q.reflection > 0 ? new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }) : null;
+    this.env.floorUniforms.uReflect.value = this.mirrorRT?.texture ?? null;
+    this.env.floorUniforms.uReflectOn.value = this.mirrorRT ? 1 : 0;
+    this.moon.shadow.mapSize.set(q.shadow, q.shadow);
+    this.moon.shadow.map?.dispose();
+    this.moon.shadow.map = null;
+    this.roomKey = '';
+    this.warmup = 1.5;
+    this.slowTime = 0;
+  }
+
+  // ---------------------------------------------------------------- GameRenderer
+
+  resize(): void {
+    const rect = this.canvas.parentElement?.getBoundingClientRect() ?? this.canvas.getBoundingClientRect();
+    this.width = Math.max(1, Math.round(rect.width));
+    this.height = Math.max(1, Math.round(rect.height));
+    this.overlayDpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.round(this.width * this.overlayDpr);
+    this.canvas.height = Math.round(this.height * this.overlayDpr);
+    this.applyResolution();
+    this.snapCamera = true;
+  }
+
+  private applyResolution(): void {
+    const q = TIERS[this.tier];
+    let dpr = Math.min(window.devicePixelRatio || 1, q.maxDpr) * this.scale;
+    // Cap total pixels so 4K monitors do not pay for detail nobody sees
+    dpr = Math.min(dpr, Math.sqrt(3_200_000 / (this.width * this.height)));
+    const w = Math.max(2, Math.round(this.width * dpr));
+    const h = Math.max(2, Math.round(this.height * dpr));
+    this.gl.setPixelRatio(1);
+    this.gl.setSize(w, h, false);
+    this.post.setSize(w, h);
+    this.mirrorRT?.setSize(Math.max(2, Math.round(w * q.reflection)), Math.max(2, Math.round(h * q.reflection)));
+  }
+
+  clientToArena(clientX: number, clientY: number): Vec2 {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector3(((clientX - rect.left) / rect.width) * 2 - 1, 1 - ((clientY - rect.top) / rect.height) * 2, 0.5);
+    ndc.unproject(this.camera).sub(this.camera.position);
+    const t = ndc.y < -1e-4 ? -this.camera.position.y / ndc.y : 200;
+    return {
+      x: clamp((this.camera.position.x + ndc.x * t) * 40 + ARENA_WIDTH / 2, 0, ARENA_WIDTH),
+      y: clamp((this.camera.position.z + ndc.z * t) * 40 + ARENA_HEIGHT / 2, 0, ARENA_HEIGHT),
+    };
+  }
+
+  setSettings(partial: Partial<GameSettings>): void {
+    this.settings = { ...this.settings, ...partial };
+    this.fx.highContrast = this.settings.highContrastBullets;
+    this.overlay.showHints = this.settings.showHints;
+    this.overlay.showNumbers = this.settings.showDamageNumbers;
+    if (partial.quality !== undefined) {
+      const next = this.pickTier();
+      const explicit = partial.quality !== 'auto';
+      if (next !== this.tier && (explicit || this.scale === 1)) {
+        this.tier = next;
+        this.scale = 1;
+        this.build();
+        this.applyResolution();
+      }
+    }
+  }
+
+  setMobileMode(enabled: boolean): void {
+    this.mobile = enabled;
+    this.overlay.mobile = enabled;
+  }
+
+  setAutoAimTarget(target: AimTarget | null): void {
+    this.overlay.aim = target;
+  }
+
+  setPointerArenaPos(pos: Vec2 | null): void {
+    this.overlay.pointer = pos;
+  }
+
+  resetEffects(): void {
+    this.fx.clear();
+    this.overlay.clear();
+    this.dying.forEach((m) => m.dispose());
+    this.dying = [];
+    this.trauma = this.punch = this.focusTimer = this.flashAmount = this.edgeAmount = this.aberration = 0;
+    this.hero.revive();
+  }
+
+  destroy(): void {
+    this.glCanvas.removeEventListener('webglcontextlost', this.handleLost);
+    this.resetEffects();
+    this.enemies.forEach((m) => m.dispose());
+    this.enemies.clear();
+    this.hero.dispose();
+    this.env.dispose();
+    this.fx.dispose();
+    this.post.dispose();
+    this.mirrorRT?.dispose();
+    this.envMap.dispose();
+    this.gl.dispose();
+    this.glCanvas.remove();
+    this.canvas.classList.remove('is-overlay');
+  }
+
+  // ---------------------------------------------------------------- Events
+
+  private shake(amount: number): void {
+    if (this.settings.screenShake) this.trauma = Math.min(1, this.trauma + amount);
+  }
+
+  private flash(color: string, amount: number): void {
+    const k = this.settings.reduceFlashes || this.calmMotion ? 0.12 : 0.5;
+    if (amount * k < this.flashAmount) return;
+    this.grade.flash.set(color);
+    this.flashAmount = amount * k;
+  }
+
+  private edge(color: string, amount: number): void {
+    this.grade.edge.set(color);
+    this.edgeAmount = amount * (this.settings.reduceFlashes ? 0.5 : 1);
+  }
+
+  private glow(x: number, y: number, color: string, power: number): void {
+    this.burstLight.position.set(wx(x), 1.3, wz(y));
+    this.burstLight.color.set(color);
+    this.burstLight.intensity = Math.min(32, Math.max(this.burstLight.intensity, power * (this.settings.reduceFlashes ? 0.25 : 0.6)));
+  }
+
+  private sparks(x: number, y: number, count: number, color: string, speed: [number, number], extra: Partial<BurstOptions> = {}): void {
+    this.fx.sparks.burst({ x: wx(x), y: 0.75, z: wz(y), count, color, speed, size: [0.07, 0.15], life: [0.18, 0.45], power: 1.6, ...extra }, TIERS[this.tier].particles / 1100 + 0.15);
+  }
+
+  private debris(x: number, y: number, count: number, color: string, speed: [number, number], extra: Partial<BurstOptions> = {}): void {
+    this.fx.dust.burst({ x: wx(x), y: 0.4, z: wz(y), count, color, speed, size: [0.07, 0.17], life: [0.3, 0.7], lift: 4, ...extra });
+  }
+
+  private smoke(x: number, y: number, count: number, speed: [number, number]): void {
+    this.debris(x, y, count, '#4a4542', speed, { size: [0.5, 1.1], life: [0.4, 0.85], lift: 0.8, gravity: -0.4, y: 0.25 });
+  }
+
+  private text(x: number, y: number, text: string, color: string, size: number, bold = false, life = 0.7, h?: number): void {
+    this.overlay.addText(x, y, text, color, size, bold, life, h);
+  }
+
+  ingestEvents(events: CombatEvent[]): void {
+    for (const ev of events) this.ingest(ev);
+  }
+
+  private ingest(ev: CombatEvent): void {
+    const numbers = this.settings.showDamageNumbers;
+    switch (ev.type) {
+      case 'slash':
+        this.sparks(ev.x + Math.cos(ev.angle) * 40, ev.y + Math.sin(ev.angle) * 40, ev.comboStep === 2 ? 12 : 5, ev.color, [3, 8], { angle: ev.angle, spread: 1.4 });
+        if (ev.comboStep === 2) this.shake(0.14);
+        break;
+      case 'hit':
+      case 'crit': {
+        const crit = ev.type === 'crit';
+        const color = ev.element ? ELEMENT_COLORS[ev.element] : crit ? PALETTE.gold : PALETTE.emberHot;
+        this.sparks(ev.x, ev.y, crit ? 24 : 9, color, crit ? [5, 13] : [4, 9], { angle: ev.angle, spread: crit ? 1.1 : 0.7 });
+        this.debris(ev.x, ev.y, crit ? 9 : 5, '#5a0610', [2, 5], { angle: ev.angle, spread: 0.8, size: [0.06, 0.13], lift: 2.5, y: 0.8 });
+        this.shake(crit ? 0.28 : 0.09);
+        this.overlay.confirm(crit ? PALETTE.gold : PALETTE.crimsonBright);
+        if (crit) {
+          this.fx.addRing(ev.x, ev.y, 54, color, 0.26);
+          this.glow(ev.x, ev.y, color, 26);
+          this.punch = Math.max(this.punch, 0.02);
+          this.aberration = Math.max(this.aberration, 0.02);
+        }
+        if (numbers) this.text(ev.x, ev.y, crit ? `${Math.round(ev.damage)}!` : `${Math.round(ev.damage)}`, crit ? PALETTE.gold : ev.element ? color : PALETTE.ivory, crit ? 25 : 16, crit, crit ? 0.84 : 0.58);
+        break;
+      }
+      case 'parry':
+        this.shake(0.42);
+        this.punch = Math.max(this.punch, 0.05);
+        this.focusTimer = Math.max(this.focusTimer, 0.28);
+        this.aberration = 0.07;
+        this.flash(PALETTE.gold, 0.5);
+        this.glow(ev.x, ev.y, PALETTE.gold, 60);
+        this.fx.addRing(ev.x, ev.y, 96, PALETTE.gold, 0.34, 1.4);
+        this.fx.addRing(ev.x, ev.y, 60, PALETTE.ivory, 0.2);
+        this.sparks(ev.x, ev.y, 38, PALETTE.gold, [5, 16], { size: [0.08, 0.18] });
+        this.overlay.confirm(PALETTE.gold);
+        this.text(ev.x, ev.y, ev.count > 1 ? `弹反 ×${ev.count}` : '弹反', PALETTE.gold, 27, true, 0.95, 2);
+        break;
+      case 'perfect_dodge':
+        this.shake(0.2);
+        this.focusTimer = Math.max(this.focusTimer, 0.7);
+        this.aberration = 0.09;
+        this.edge(PALETTE.volt, 0.55);
+        this.fx.addRing(ev.x, ev.y, 115, PALETTE.volt, 0.45, 1.3);
+        this.sparks(ev.x, ev.y, 24, PALETTE.volt, [4, 11]);
+        this.text(ev.x, ev.y, '极限闪避', PALETTE.voltBright, 24, true, 1.05, 2);
+        break;
+      case 'dash':
+        this.sparks(ev.x, ev.y, 14, ev.color, [2, 7], { angle: ev.angle + Math.PI, spread: 0.4 });
+        this.smoke(ev.x, ev.y, 4, [0.6, 2]);
+        this.env.addRipple(wx(ev.x), wz(ev.y), 1);
+        break;
+      case 'burrow_dive':
+        this.shake(0.18);
+        this.debris(ev.x, ev.y, 18, '#6b5a4e', [2, 5]);
+        this.smoke(ev.x, ev.y, 6, [1, 3]);
+        this.fx.addRing(ev.x, ev.y, 44, PALETTE.ember, 0.26);
+        this.env.addRipple(wx(ev.x), wz(ev.y), 1.2);
+        break;
+      case 'burrow_erupt':
+        this.shake(0.48);
+        this.punch = Math.max(this.punch, 0.035);
+        this.glow(ev.x, ev.y, ev.color, 55);
+        this.fx.addRing(ev.x, ev.y, ev.radius, ev.color, 0.42, 1.5);
+        this.debris(ev.x, ev.y, 34, '#6b5a4e', [2, 8], { lift: 7, size: [0.08, 0.24] });
+        this.smoke(ev.x, ev.y, 10, [1, 4]);
+        this.sparks(ev.x, ev.y, 28, ev.color, [4, 13], { lift: 6 });
+        this.env.addRipple(wx(ev.x), wz(ev.y), 1.8);
+        if (ev.hitCount > 0) this.text(ev.x, ev.y, `破土 ×${ev.hitCount}`, PALETTE.emberHot, 23, true, 0.86, 2);
+        break;
+      case 'ultimate':
+        this.shake(0.65);
+        this.punch = Math.max(this.punch, 0.06);
+        this.focusTimer = Math.max(this.focusTimer, 0.5);
+        this.aberration = 0.1;
+        this.flash(PALETTE.ivory, 0.45);
+        this.edge(PALETTE.crimson, 0.7);
+        this.glow(ev.x, ev.y, PALETTE.crimsonBright, 90);
+        this.fx.addRing(ev.x, ev.y, ev.radius * 1.08, PALETTE.crimson, 0.55, 1.8);
+        this.fx.addRing(ev.x, ev.y, ev.radius * 0.85, PALETTE.gold, 0.4);
+        this.sparks(ev.x, ev.y, 70, PALETTE.crimsonBright, [6, 18], { size: [0.09, 0.22] });
+        this.env.addRipple(wx(ev.x), wz(ev.y), 2);
+        this.text(ev.x, ev.y, '血月奥义', PALETTE.crimsonBright, 32, true, 1.15, 2.4);
+        break;
+      case 'lightning_arc':
+        this.fx.addBolt(ev.fromX, ev.fromY, 0.7, ev.toX, ev.toY, PALETTE.volt);
+        this.sparks(ev.toX, ev.toY, 10, PALETTE.volt, [3, 8]);
+        this.glow(ev.toX, ev.toY, PALETTE.volt, 18);
+        if (numbers && ev.damage > 0) this.text(ev.toX, ev.toY, `${Math.round(ev.damage)}`, PALETTE.voltBright, 16, false, 0.56);
+        break;
+      case 'guard':
+        this.sparks(ev.x, ev.y, 14, '#d8e4ee', [3, 9], { angle: ev.angle + Math.PI, spread: 0.7 });
+        this.text(ev.x, ev.y, '格挡', '#d8e4ee', 17, true, 0.6);
+        break;
+      case 'blink':
+        this.smoke(ev.x, ev.y, 8, [0.5, 2]);
+        this.sparks(ev.toX, ev.toY, 14, PALETTE.frost, [1.5, 5]);
+        this.fx.addRing(ev.toX, ev.toY, 40, PALETTE.frost, 0.3);
+        break;
+      case 'revive':
+        this.hero.revive();
+        this.shake(0.5);
+        this.flash(PALETTE.gold, 0.6);
+        this.glow(ev.x, ev.y, PALETTE.gold, 90);
+        this.fx.addRing(ev.x, ev.y, 200, PALETTE.gold, 0.7, 1.8);
+        this.sparks(ev.x, ev.y, 60, PALETTE.gold, [3, 11], { lift: 8, life: [0.4, 1] });
+        this.text(ev.x, ev.y, '不灭余烬', PALETTE.gold, 30, true, 1.4, 2.4);
+        break;
+      case 'explosion':
+        this.shake(0.32);
+        this.glow(ev.x, ev.y, ev.color, 50);
+        this.fx.addRing(ev.x, ev.y, ev.radius, ev.color, 0.38, 1.4);
+        this.sparks(ev.x, ev.y, 30, ev.color, [3, 11], { lift: 5, size: [0.1, 0.26] });
+        this.smoke(ev.x, ev.y, 10, [0.8, 3]);
+        this.env.addRipple(wx(ev.x), wz(ev.y), 1.5);
+        break;
+      case 'frost_shatter':
+        this.shake(0.24);
+        this.glow(ev.x, ev.y, PALETTE.frost, 35);
+        this.fx.addRing(ev.x, ev.y, ev.radius, PALETTE.frost, 0.36, 1.3);
+        this.sparks(ev.x, ev.y, 20, PALETTE.frostBright, [3, 9]);
+        this.debris(ev.x, ev.y, 18, '#bfeaff', [3, 8]);
+        this.text(ev.x, ev.y, '碎裂', PALETTE.frostBright, 21, true, 0.8);
+        break;
+      case 'enemy_die':
+        this.shake(ev.isBoss ? 0.8 : 0.16);
+        this.glow(ev.x, ev.y, ev.color, ev.isBoss ? 100 : 22);
+        this.fx.addRing(ev.x, ev.y, ev.isBoss ? 220 : 50, ev.color, ev.isBoss ? 0.7 : 0.28, 1.2);
+        this.sparks(ev.x, ev.y, ev.isBoss ? 90 : 20, ev.color, [2, ev.isBoss ? 14 : 7], { lift: 4, gravity: 3, life: [0.3, ev.isBoss ? 1.1 : 0.7] });
+        this.debris(ev.x, ev.y, ev.isBoss ? 40 : 12, '#3a302c', [1.5, 6]);
+        if (ev.isBoss) this.flash(PALETTE.gold, 0.5);
+        this.env.addRipple(wx(ev.x), wz(ev.y), 1.2);
+        break;
+      case 'player_hit':
+        this.shake(ev.blockedByShield ? 0.2 : 0.42);
+        this.aberration = Math.max(this.aberration, 0.035);
+        this.edge(ev.blockedByShield ? PALETTE.frost : PALETTE.crimson, 0.42);
+        this.debris(ev.x, ev.y, 14, ev.blockedByShield ? '#bfeaff' : '#6d0714', [2, 6]);
+        if (numbers) this.text(ev.x, ev.y, `-${Math.round(ev.damage)}`, ev.blockedByShield ? PALETTE.frostBright : PALETTE.crimsonBright, 21, true, 0.75);
+        break;
+      case 'boss_phase':
+        this.shake(0.7);
+        this.punch = Math.max(this.punch, 0.05);
+        this.focusTimer = Math.max(this.focusTimer, 0.7);
+        this.edge(PALETTE.crimson, 0.6);
+        this.glow(ev.x, ev.y, PALETTE.crimsonBright, 80);
+        this.fx.addRing(ev.x, ev.y, 240, PALETTE.crimson, 0.6, 1.8);
+        this.fx.addRing(ev.x, ev.y, 175, PALETTE.gold, 0.42);
+        this.sparks(ev.x, ev.y, 50, PALETTE.crimsonBright, [5, 15]);
+        this.text(ev.x, ev.y, ev.title, PALETTE.gold, 26, true, 1.45, 3);
+        break;
+      case 'room_clear':
+        this.edge(PALETTE.gold, 0.3);
+        this.text(480, 230, '试炼清空 · 传送门开启', PALETTE.gold, 26, true, 1.6, 1);
+        break;
+      case 'door_enter':
+        this.fade = 1;
+        break;
+      case 'pickup': {
+        const heal = ev.kind === 'heal';
+        const color = ev.kind === 'gold' ? PALETTE.gold : heal ? PALETTE.emerald : PALETTE.crimsonBright;
+        this.sparks(ev.x, ev.y, 8, color, [1, 3.5], { lift: 3 });
+        if (heal) this.text(ev.x, ev.y, `+${ev.value}`, color, 15, false, 0.6);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // ---------------------------------------------------------------- Frame
+
+  /** Draws every kind of object once while loading; otherwise the first fight stutters. */
+  warmUp(s: RenderSnapshot): void {
+    this.enterRoom(s, 'warm-up');
+    this.syncActors(s, 0);
+    this.updateCamera({ ...s, phase: 'playing' }, 0);
+    this.fx.warmUp();
+    this.grade.blur = 1;
+    for (const see of [true, false]) {
+      this.env.setPillarsTransparent(see);
+      this.gl.shadowMap.needsUpdate = true;
+      if (this.mirrorRT) this.renderMirror();
+      this.gl.setRenderTarget(this.post.sceneRT);
+      this.gl.render(this.scene, this.camera);
+      this.post.render(this.camera, this.grade);
+    }
+    // Reading a pixel waits for the driver, so compilation really finishes here
+    const px = new Uint8Array(4);
+    const gl = this.gl.getContext();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    this.fx.clear();
+    this.fade = 0;
+    this.roomKey = '';
+    this.snapCamera = true;
+  }
+
+  render(s: RenderSnapshot, dt = 1 / 60): void {
+    const paused = s.phase !== 'playing' && s.phase !== 'title' && s.phase !== 'game_over' && s.phase !== 'victory';
+    this.time += dt;
+    const fxDt = paused ? 0 : dt * clamp(s.timeScale, 0.05, 1) * (s.hitstopTimer > 0 ? 0.08 : 1);
+
+    const key = `${s.act}-${s.roomInAct}-${s.totalRoomIndex}-${s.arena.id}`;
+    if (key !== this.roomKey) this.enterRoom(s, key);
+
+    this.syncActors(s, fxDt);
+    this.env.update(s, this.time, dt, this.calmMotion);
+    this.ambient(s, fxDt);
+    this.fx.updateDecals(s.decals);
+    this.fx.updateHazards(s.hazards, this.time);
+    this.fx.updateProjectiles(s.projectiles, this.time, fxDt);
+    this.fx.updatePickups(s.pickups, this.time);
+    this.fx.updateSlashes(s.slashArcs);
+    this.fx.update(fxDt);
+    this.updateCamera(s, dt);
+    this.updateGrade(s, dt);
+
+    this.gl.info.reset();
+    this.gl.shadowMap.needsUpdate = true;
+    if (this.mirrorRT) this.renderMirror();
+    this.gl.setRenderTarget(this.post.sceneRT);
+    this.gl.render(this.scene, this.camera);
+    this.post.render(this.camera, this.grade);
+
+    this.overlay.render(s, dt, this.width, this.height, this.overlayDpr, this.project, (e) => this.enemies.get(e.uid)?.height ?? 1.8);
+    this.adapt(dt);
+  }
+
+  private enterRoom(s: RenderSnapshot, key: string): void {
+    this.roomKey = key;
+    this.enemies.forEach((m) => m.dispose());
+    this.enemies.clear();
+    this.dying.forEach((m) => m.dispose());
+    this.dying = [];
+    this.fx.clear();
+    this.env.setArena(s.arena);
+    const look = this.env.look;
+    this.moon.color.copy(look.moon);
+    this.hemi.color.copy(look.sky);
+    this.hemi.groundColor.copy(look.ground);
+    this.grade.haze.copy(look.haze);
+    this.grade.shaft.copy(look.moon);
+    (this.scene.background as THREE.Color).copy(look.haze);
+    if (s.phase !== 'title') this.fade = Math.max(this.fade, 0.9);
+    this.snapCamera = true;
+    this.warmup = 1;
+  }
+
+  private syncActors(s: RenderSnapshot, dt: number): void {
+    this.hero.update(s.player, this.time, dt, s.phase === 'title');
+    this.hero.root.scale.setScalar(1.14);
+    const p = s.player;
+    const x = wx(p.x);
+    const z = wz(p.y);
+    this.heroLight.position.set(x + 0.3, 2.1, z + 0.9);
+    this.heroLight.intensity = p.alive ? 5.5 : 0;
+    this.stepDist += Math.hypot(x - this.lastX, z - this.lastZ);
+    this.lastX = x;
+    this.lastZ = z;
+    if (this.stepDist > 0.85) {
+      this.stepDist = 0;
+      this.env.addRipple(x, z, 0.75);
+      if (p.burrowState === 'underground') this.debris(p.x, p.y, 4, '#6b5a4e', [0.5, 2], { lift: 2.5, y: 0.1 });
+    }
+
+    const seen = new Set<number>();
+    for (const e of s.enemies) {
+      if (!e.alive) continue;
+      seen.add(e.uid);
+      let m = this.enemies.get(e.uid);
+      if (!m) {
+        m = new EnemyModel(e);
+        this.enemies.set(e.uid, m);
+        this.scene.add(m.root);
+        this.spawnFx(e);
+      }
+      m.update(e, this.time, dt);
+      if (e.burnStacks > 0 && Math.random() < dt * 14) this.sparks(e.x, e.y, 1, PALETTE.ember, [0.2, 0.8], { lift: 2, gravity: -1, spread: Math.PI });
+      if (e.bleedStacks > 0 && Math.random() < dt * 8) this.debris(e.x, e.y, 1, '#6d0714', [0.2, 0.8], { lift: 0.4, y: 0.8 });
+    }
+    for (const [uid, m] of this.enemies) {
+      if (seen.has(uid)) continue;
+      this.enemies.delete(uid);
+      this.dying.push(m);
+    }
+    this.dying = this.dying.filter((m) => {
+      m.updateDeath(dt);
+      if (m.dead) m.dispose();
+      return !m.dead;
+    });
+  }
+
+  private spawnFx(e: EnemyInstance): void {
+    this.fx.addRing(e.x, e.y, e.radius * 2.4, e.color, 0.45);
+    this.smoke(e.x, e.y, 5, [0.5, 2]);
+  }
+
+  /** Slow embers drifting through the light shafts. */
+  private ambient(s: RenderSnapshot, dt: number): void {
+    this.emberClock += dt * (this.calmMotion ? 0.3 : 1);
+    if (this.emberClock < 0.09) return;
+    this.emberClock = 0;
+    const color = s.act === 2 ? '#8fd8ff' : '#ff9a4a';
+    this.fx.sparks.burst({ x: (Math.random() - 0.5) * HALF_W * 2, y: 0.2 + Math.random() * 2.4, z: (Math.random() - 0.5) * HALF_D * 2, count: 1, color, speed: [0.1, 0.35], size: [0.035, 0.075], life: [1.6, 3.4], lift: 0.45, gravity: -0.12, drag: 0.1, power: 0.9 });
+  }
+
+  private readonly project = (x: number, y: number, h: number): Vec2 => {
+    const v = new THREE.Vector3(wx(x), h, wz(y)).project(this.camera);
+    return { x: (v.x * 0.5 + 0.5) * this.width, y: (0.5 - v.y * 0.5) * this.height };
+  };
+
+  /** Smallest distance at which the given box fits the view. */
+  private fitDistance(aspect: number): number {
+    const tan = Math.tan((FOV * Math.PI) / 360);
+    const dir = new THREE.Vector3(0, Math.sin(TILT), Math.cos(TILT));
+    const up = new THREE.Vector3(0, Math.cos(TILT), -Math.sin(TILT));
+    let d = 0;
+    const centre = new THREE.Vector3(0, 0, -0.35);
+    for (const [x, y, z] of [[HALF_W, 0, HALF_D], [HALF_W, 0.4, -HALF_D], [0, 2.7, -HALF_D]]) {
+      const v = new THREE.Vector3(x, y, z).sub(centre);
+      const depth = v.dot(dir);
+      d = Math.max(d, depth + Math.abs(v.x) / (tan * aspect), depth + Math.abs(v.dot(up)) / tan);
+    }
+    return d;
+  }
+
+  private updateCamera(s: RenderSnapshot, dt: number): void {
+    const aspect = this.width / this.height;
+    const p = s.player;
+    const hx = wx(p.x);
+    const hz = wz(p.y);
+    const target = new THREE.Vector3();
+    const offset = new THREE.Vector3();
+    let rate = 5;
+
+    if (s.phase === 'title') {
+      // Hero portrait: low lens, slow orbit, the hero left clear of the menu
+      const a = Math.sin(this.time * 0.12) * (this.calmMotion ? 0 : 0.22) + 0.12;
+      const dist = aspect < 1 ? 9.5 : 7.6;
+      target.set(hx, aspect < 1 ? 0.4 : 1.15, hz);
+      offset.set(Math.sin(a) * dist, 2.3, Math.cos(a) * dist);
+      rate = 2.5;
+    } else {
+      let dist = this.fitDistance(aspect);
+      let follow = 0.07;
+      if (aspect < 0.85) {
+        // Tall phones: frame about 14 units of floor and keep it above the thumb controls
+        dist = 6.9 / (Math.tan((FOV * Math.PI) / 360) * aspect);
+        follow = 1;
+      } else if (this.width < 620 || this.height < 430) {
+        dist *= 0.74;
+        follow = 1;
+      }
+      const halfView = Math.tan((FOV * Math.PI) / 360) * dist * aspect;
+      const limX = Math.max(0, HALF_W + 0.6 - halfView);
+      target.set(follow === 1 ? clamp(hx, -limX, limX) : hx * follow, 0, (aspect < 0.85 ? clamp(hz * 0.5 - 3, -4.5, -1) : follow === 1 ? clamp(hz * 0.6, -2.6, 2.6) : hz * follow) - 0.35);
+      const punch = 1 - this.punch - (s.phase === 'game_over' ? 0.25 : 0);
+      if (s.phase === 'game_over') target.set(hx, 0.4, hz);
+      offset.set(0, Math.sin(TILT), Math.cos(TILT)).multiplyScalar(dist * punch);
+    }
+    const k = this.snapCamera ? 1 : damp(rate, dt);
+    this.camTarget.lerp(target, k);
+    this.camOffset.lerp(offset, this.snapCamera ? 1 : damp(s.phase === 'title' ? 2.5 : 9, dt));
+    this.snapCamera = false;
+
+    this.trauma = Math.max(0, this.trauma - dt * 1.9);
+    this.punch = Math.max(0, this.punch - dt * 0.28);
+    const sh = this.trauma * this.trauma * (this.calmMotion ? 0.15 : 0.42);
+    const t = this.time * 31;
+    this.camera.aspect = aspect;
+    this.camera.position.copy(this.camTarget).add(this.camOffset);
+    this.camera.position.x += Math.sin(t * 1.13) * sh;
+    this.camera.position.y += Math.sin(t * 0.91 + 2) * sh;
+    this.camera.up.set(Math.sin(t * 0.7 + 1) * sh * 0.05, 1, 0);
+    this.camera.lookAt(this.camTarget.x + Math.sin(t * 1.13) * sh * 0.6, this.camTarget.y, this.camTarget.z + Math.sin(t * 0.83) * sh * 0.6);
+    // Shift the picture so the hero sits in the part of the screen the interface leaves free
+    let sx = 0;
+    let sy = 0;
+    if (s.phase === 'title') {
+      if (aspect > 1.2) sx = -0.24;
+      else if (aspect < 0.85) sy = 0.19;
+    } else if (aspect < 0.85) {
+      // Once the doors open their buttons cover the lower arena, so lift the view above them
+      this.portraitShift = lerp(this.portraitShift, s.doorsOpen ? 0.07 : -0.03, damp(4, dt));
+      sy = this.portraitShift;
+    }
+    if (sx || sy) this.camera.setViewOffset(this.width, this.height, sx * this.width, sy * this.height, this.width, this.height);
+    else this.camera.clearViewOffset();
+    this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
+  }
+
+  private renderMirror(): void {
+    const c = this.camera;
+    const m = this.mirror;
+    const look = new THREE.Vector3();
+    c.getWorldDirection(look).add(c.position);
+    m.position.set(c.position.x, -c.position.y, c.position.z);
+    m.up.set(0, 1, 0).applyQuaternion(c.quaternion).multiply(new THREE.Vector3(1, -1, 1)).negate();
+    m.lookAt(look.x, -look.y, look.z);
+    m.projectionMatrix.copy(c.projectionMatrix);
+    m.projectionMatrixInverse.copy(c.projectionMatrixInverse);
+    m.updateMatrixWorld();
+    this.env.floorUniforms.uReflectMatrix.value
+      .set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
+      .multiply(m.projectionMatrix)
+      .multiply(m.matrixWorldInverse);
+    this.gl.setRenderTarget(this.mirrorRT);
+    this.gl.render(this.scene, m);
+  }
+
+  private updateGrade(s: RenderSnapshot, dt: number): void {
+    const g = this.grade;
+    const p = s.player;
+    this.burstLight.intensity *= Math.exp(-dt * 11);
+    this.focusTimer = Math.max(0, this.focusTimer - dt);
+    this.flashAmount = Math.max(0, this.flashAmount - dt * 3.2);
+    this.edgeAmount = Math.max(0, this.edgeAmount - dt * 1.7);
+    this.aberration = Math.max(0, this.aberration - dt * 0.22);
+    this.fade = Math.max(0, this.fade - dt * 2.4);
+
+    g.time = this.time;
+    g.focus.set(wx(p.x), s.phase === 'title' ? 1.2 : 0.6, wz(p.y));
+    const menu = s.phase !== 'playing' && s.phase !== 'title';
+    const blur = s.phase === 'title' ? 0.7 : menu ? 0.9 : this.focusTimer > 0 ? 1.1 : 0.4;
+    // The title keeps the hero crisp with a soft background
+    g.blur = lerp(g.blur, blur, damp(this.focusTimer > 0 ? 18 : 6, dt));
+    g.flashAmount = this.flashAmount;
+    const low = s.phase === 'playing' && p.alive && p.hp / p.maxHp < 0.3 ? 0.26 + Math.sin(this.time * 4.4) * 0.07 : 0;
+    if (low > this.edgeAmount) g.edge.set(PALETTE.crimson);
+    g.edgeAmount = Math.max(this.edgeAmount, low);
+    const slow = s.bulletTimeTimer > 0 ? 1 : 0;
+    g.desaturate = lerp(g.desaturate, s.phase === 'game_over' ? 0.75 : slow * 0.5, damp(9, dt));
+    g.aberration = this.settings.reduceFlashes ? 0 : this.aberration + 0.006;
+    g.fade = this.fade;
+    g.shaftPower = lerp(g.shaftPower, (s.phase === 'title' ? 1.5 : 1) * (1 - s.eclipseIntensity * 0.4), damp(4, dt));
+    this.moon.intensity = 1.9 - s.eclipseIntensity * 0.9;
+    this.hemi.intensity = 1.0;
+    if (s.eclipseIntensity > 0) this.moon.color.copy(this.env.look.moon).lerp(new THREE.Color('#ff3040'), clamp(s.eclipseIntensity, 0, 1) * 0.7);
+    g.shaft.copy(this.moon.color);
+  }
+
+  /** Trades resolution, then quality tier, for a steady frame rate when quality is automatic. */
+  private adapt(dt: number): void {
+    if (dt <= 0 || document.hidden) return;
+    if (this.warmup > 0) {
+      this.warmup -= dt;
+      return;
+    }
+    this.frameAvg = lerp(this.frameAvg, dt, 0.05);
+    if (this.settings.quality !== 'auto') return;
+    this.slowTime = this.frameAvg > 1 / 48 ? this.slowTime + dt : Math.max(0, this.slowTime - dt * 2);
+    if (this.slowTime < 1.2) return;
+    this.slowTime = 0;
+    if (this.scale > 0.75) this.scale -= 0.15;
+    else if (this.tier !== 'low') {
+      this.tier = this.tier === 'high' ? 'medium' : 'low';
+      this.scale = 0.99; // Remembers that automatic mode already stepped down
+      this.build();
+    } else if (this.scale > 0.5) this.scale -= 0.1;
+    else return;
+    this.applyResolution();
+    this.warmup = 1;
+  }
+}

@@ -27,6 +27,8 @@ import {
 } from './sprites';
 import { VfxManager, VolumetricShaft } from './vfx';
 
+import type { GameRenderer } from './gameRenderer';
+
 export type { AutoAimTarget } from './sprites';
 
 interface ArenaPuddle {
@@ -119,7 +121,7 @@ function traceSmoothClosedLoop(ctx: CanvasRenderingContext2D | Path2D, pts: Vec2
   ctx.closePath();
 }
 
-export class ArenaRenderer {
+export class ArenaRenderer implements GameRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private vfx: VfxManager;

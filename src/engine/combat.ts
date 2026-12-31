@@ -62,6 +62,8 @@ export interface CombatContext {
   currentSwingLungeTimer: number;
   parryGraceTimer: number;
   postDashBuffTimer: number;
+  /** Time left in which a dash counts as a perfect dodge. Hit/spawn i-frames never set this. */
+  dodgeWindowTimer: number;
   parryNextStrikeBuff: boolean;
   dashTrailTimer: number;
   burrowDecalTimer: number;
@@ -364,7 +366,7 @@ export function applyDamageToPlayer(
     return false;
   }
   if (p.iframeTimer > 0) {
-    if (p.dashTimer > 0 || p.iframeTimer > 0.04) {
+    if (ctx.dodgeWindowTimer > 0) {
       triggerPerfectDodge(ctx);
     }
     return false;
@@ -428,6 +430,15 @@ export interface DamageEnemyOptions {
   isBleedOrDot?: boolean;
   hitstop?: number;
   ultGain?: number;
+  /** Pierces a Storm Warden's frontal shield. */
+  ignoreGuard?: boolean;
+}
+
+/** A Storm Warden's shield covers its front while it is advancing or winding up. */
+export function isGuardedHit(enemy: EnemyInstance, hitAngle: number): boolean {
+  if (enemy.defId !== 'warden' || enemy.frozenTimer > 0) return false;
+  if (enemy.state !== 'chase' && enemy.state !== 'idle' && enemy.state !== 'windup') return false;
+  return Math.abs(angleDiff(hitAngle + Math.PI, enemy.facing)) < 1.05;
 }
 
 export function applyDamageToEnemy(
@@ -464,6 +475,14 @@ export function applyDamageToEnemy(
     dmg *= 1 + ctx.stats.executeBonus;
   }
 
+  const angle =
+    options.angle ?? Math.atan2(enemy.y - ctx.player.y, enemy.x - ctx.player.x);
+
+  if (!options.isBleedOrDot && !options.ignoreGuard && isGuardedHit(enemy, angle)) {
+    dmg *= 0.2;
+    ctx.events.push({ type: 'guard', x: enemy.x, y: enemy.y, angle });
+  }
+
   const finalDamage = Math.max(1, Math.round(dmg));
 
   if (enemy.shield > 0) {
@@ -476,9 +495,6 @@ export function applyDamageToEnemy(
 
   enemy.hitFlash = 0.14;
   ctx.telemetry.damageDealt += finalDamage;
-
-  const angle =
-    options.angle ?? Math.atan2(enemy.y - ctx.player.y, enemy.x - ctx.player.x);
 
   if (options.knockback && options.knockback > 0 && !enemy.isBoss) {
     const kbScale = enemy.defId === 'crusher' || enemy.defId === 'obelisk' ? 0.4 : 1.0;
@@ -878,6 +894,7 @@ function startDash(ctx: CombatContext, input: InputState): void {
   p.dashDirX = dx;
   p.dashDirY = dy;
   p.iframeTimer = Math.max(p.iframeTimer, 0.22); // Crisp 220ms I-frames
+  ctx.dodgeWindowTimer = 0.22;
   ctx.dashTrailTimer = 0;
 
   if (stats.postDashDamageBonus > 0 || stats.postDashCritBonus > 0) {
@@ -1360,6 +1377,10 @@ function triggerBurrowEruption(ctx: CombatContext, isAftershock = false, customP
     p.iframeTimer = Math.max(p.iframeTimer, 0.16);
   }
 
+  // A stored perfect-dodge crit must actually multiply burrow damage, not just show as a crit
+  const guaranteedCrit = p.guaranteedCritTimer > 0;
+  const eruptDamage = guaranteedCrit ? damage * Math.max(2.5, stats.critMult) : damage;
+
   let hitCount = 0;
   const targets = ctx.enemies.slice();
   for (const enemy of targets) {
@@ -1383,11 +1404,11 @@ function triggerBurrowEruption(ctx: CombatContext, isAftershock = false, customP
       enemy.chillTimer = Math.max(enemy.chillTimer, 1.5);
     }
 
-    applyDamageToEnemy(ctx, enemy, damage, {
+    applyDamageToEnemy(ctx, enemy, eruptDamage, {
       angle: Math.atan2(dy, dx),
       knockback: 310,
       element: stats.primaryElement ?? 'ember',
-      isCrit: p.guaranteedCritTimer > 0,
+      isCrit: guaranteedCrit,
       canTriggerOnHit: true,
       hitstop: 0.042,
       ultGain: 9,
@@ -1568,6 +1589,7 @@ function triggerBloodmoonUltimate(ctx: CombatContext): void {
         element: stats.primaryElement ?? 'blood',
         isCrit: true,
         canTriggerOnHit: true,
+        ignoreGuard: true,
       });
     }
   }
@@ -1648,6 +1670,7 @@ export function updatePlayerCombat(
   // Timers (use rawDt for player responsiveness during bullet time!)
   const pDt = Math.max(dt, rawDt * 0.88);
   if (p.iframeTimer > 0) p.iframeTimer = Math.max(0, p.iframeTimer - pDt);
+  if (ctx.dodgeWindowTimer > 0) ctx.dodgeWindowTimer = Math.max(0, ctx.dodgeWindowTimer - pDt);
   if (p.perfectDodgeCooldown > 0) p.perfectDodgeCooldown = Math.max(0, p.perfectDodgeCooldown - rawDt);
   if (p.guaranteedCritTimer > 0) p.guaranteedCritTimer = Math.max(0, p.guaranteedCritTimer - rawDt);
   if (p.hitFlash > 0) p.hitFlash = Math.max(0, p.hitFlash - rawDt);
@@ -2007,8 +2030,9 @@ export function updateProjectiles(ctx: CombatContext, dt: number): void {
       const hitR = p.radius + proj.radius;
       const nearMissR = hitR + 20;
 
-      if (p.iframeTimer > 0 && d2 <= nearMissR * nearMissR) {
-        triggerPerfectDodge(ctx);
+      if (p.iframeTimer > 0) {
+        // Only a dash earns bullet time; post-hit and room-entry i-frames just let shots pass
+        if (ctx.dodgeWindowTimer > 0 && d2 <= nearMissR * nearMissR) triggerPerfectDodge(ctx);
         continue;
       }
 
@@ -2021,10 +2045,11 @@ export function updateProjectiles(ctx: CombatContext, dt: number): void {
       let consumed = false;
       const targets = ctx.enemies.slice();
       for (const enemy of targets) {
-        if (!enemy.alive) continue;
+        if (!enemy.alive || proj.hitUids?.includes(enemy.uid)) continue;
         const d2 = distSq(proj.x, proj.y, enemy.x, enemy.y);
         const hitR = enemy.radius + proj.radius;
         if (d2 <= hitR * hitR) {
+          if (proj.piercing) (proj.hitUids ??= []).push(enemy.uid);
           applyDamageToEnemy(ctx, enemy, proj.damage, {
             angle: Math.atan2(proj.vy, proj.vx),
             knockback: proj.parried ? 260 : 120,

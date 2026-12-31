@@ -154,6 +154,20 @@
     cursor: crosshair;
   }
 
+  /* WebGL view under the transparent 2D overlay canvas */
+  .gl-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--basalt-deep);
+  }
+
+  .game-canvas.is-overlay {
+    position: relative;
+    background: transparent;
+  }
+
   .game-canvas.hide-cursor {
     cursor: none;
   }
@@ -206,7 +220,6 @@
     background: rgba(17, 14, 14, 0.84);
     border: 1px solid var(--basalt-border);
     color: var(--ivory);
-    backdrop-filter: blur(6px);
   }
 
   .hud-room-pill {
@@ -229,7 +242,6 @@
     border-radius: var(--radius-md);
     padding: 8px 10px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52);
-    backdrop-filter: blur(6px);
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -498,7 +510,6 @@
     background: linear-gradient(180deg, rgba(26, 21, 20, 0.88), rgba(17, 14, 14, 0.92));
     border: 1px solid var(--basalt-border);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52);
-    backdrop-filter: blur(6px);
   }
 
   .style-rank-row {
@@ -584,7 +595,6 @@
     border: 1px solid var(--basalt-border);
     font-size: 0.96rem;
     transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease;
-    backdrop-filter: blur(6px);
   }
 
   .hud-icon-btn:hover:not(:disabled) {
@@ -690,7 +700,6 @@
     background: linear-gradient(180deg, rgba(26, 21, 20, 0.9), rgba(17, 14, 14, 0.94));
     border: 1px solid rgba(255, 176, 32, 0.44);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.64);
-    backdrop-filter: blur(6px);
   }
 
   .onboarding-steps {
@@ -814,7 +823,6 @@
     background: linear-gradient(180deg, rgba(26, 21, 20, 0.9), rgba(17, 14, 14, 0.94));
     border: 1px solid rgba(255, 42, 75, 0.55);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.72), 0 0 22px rgba(255, 42, 75, 0.22);
-    backdrop-filter: blur(6px);
   }
 
   .boss-header {
@@ -1011,11 +1019,7 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
-    background:
-      radial-gradient(ellipse 70% 55% at 50% 18%, rgba(184, 20, 44, 0.24), transparent 68%),
-      radial-gradient(circle at 50% 85%, rgba(255, 94, 26, 0.1), transparent 60%),
-      rgba(12, 9, 9, 0.84);
-    backdrop-filter: blur(7px);
+    background: rgba(12, 9, 9, 0.62);
   }
 
   /* Shared Buttons */
@@ -2678,7 +2682,6 @@
     box-shadow:
       0 6px 18px rgba(0, 0, 0, 0.58),
       inset 0 1px 0 rgba(244, 237, 226, 0.14);
-    backdrop-filter: blur(4px);
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
@@ -3935,7 +3938,6 @@
     }
 
     .touch-btn {
-      backdrop-filter: blur(3px);
     }
 
     .touch-btn-main {
@@ -4373,5 +4375,326 @@
       0 0 30px rgba(255, 176, 32, 1),
       0 0 14px rgba(255, 212, 102, 0.85),
       inset 0 0 16px rgba(255, 212, 102, 0.5);
+  }
+}
+
+/* ==================== 3D OVERHAUL: title stage, altar, gamepad prompts, assists ==================== */
+@layer overlays {
+  .pad-only {
+    display: none !important;
+  }
+
+  :root[data-input='gamepad'] .pad-only {
+    display: flex !important;
+  }
+
+  :root[data-input='gamepad'] .key-only {
+    display: none !important;
+  }
+
+  :root[data-input='gamepad'] :is(button, input):focus {
+    outline: 3px solid var(--gold);
+    outline-offset: 3px;
+  }
+
+  .btn.confirming {
+    border-color: var(--gold);
+    color: var(--ember-hot);
+    background: var(--crimson-dark);
+  }
+
+  .btn-altar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ash-count {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: rgba(255, 94, 26, 0.18);
+    color: var(--ember-hot);
+    font-family: var(--font-mono);
+    font-size: 0.82em;
+  }
+
+  .hud-revive-pill {
+    border-color: var(--ember);
+    color: var(--ember-hot);
+  }
+
+  .hud-assist-pill {
+    border-color: var(--frost, #5ec8ff);
+    color: var(--ivory);
+  }
+
+  .end-ash {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px 18px;
+    color: var(--ivory-muted);
+  }
+
+  .end-ash strong {
+    font-family: var(--font-mono);
+    font-size: 1.2rem;
+    color: var(--ember-hot);
+  }
+
+  #overlay-title {
+    background: linear-gradient(180deg, rgba(12, 9, 9, 0.2), rgba(12, 9, 9, 0.78) 62%);
+  }
+}
+
+@layer dialogs {
+  .altar-lead {
+    margin: 4px 0 0;
+    font-size: 0.84rem;
+    color: var(--ivory-muted);
+  }
+
+  .altar-wallet {
+    margin-left: auto;
+    margin-right: 14px;
+    white-space: nowrap;
+    color: var(--ivory-muted);
+  }
+
+  .altar-wallet strong {
+    font-family: var(--font-mono);
+    font-size: 1.3rem;
+    color: var(--ember-hot);
+  }
+
+  .altar-list {
+    display: flex;
+    flex-direction: column;
+    padding-block: 4px 14px;
+  }
+
+  .altar-row {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 2px;
+    border-bottom: 1px solid rgba(244, 237, 226, 0.09);
+  }
+
+  .altar-row:last-child {
+    border-bottom: 0;
+  }
+
+  .altar-icon {
+    font-size: 1.4rem;
+    text-align: center;
+  }
+
+  .altar-name {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 800;
+    color: var(--ivory);
+  }
+
+  .altar-copy p {
+    margin: 3px 0 2px;
+    font-size: 0.82rem;
+    color: var(--ivory-muted);
+  }
+
+  .altar-copy small {
+    font-size: 0.76rem;
+    color: var(--weapon-color);
+  }
+
+  .altar-row .btn {
+    min-width: 104px;
+  }
+
+  #set-quality {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@layer responsive {
+  /* Desktop title: menu on the left, the 3D hero lit on the right */
+  @media (min-width: 1000px) and (min-height: 600px) {
+    #overlay-title {
+      justify-content: flex-start;
+      padding: 0;
+      background: linear-gradient(90deg, rgba(12, 9, 9, 0.95) 0%, rgba(12, 9, 9, 0.86) 38%, rgba(12, 9, 9, 0) 66%);
+    }
+
+    #overlay-title .title-panel {
+      width: min(660px, 52vw);
+      margin: auto 0;
+      padding: 20px 0 20px clamp(28px, 5vw, 88px);
+      background: none;
+      border: 0;
+      box-shadow: none;
+      gap: clamp(12px, 2.2vh, 22px);
+    }
+
+    #overlay-title .title-hero {
+      align-items: flex-start;
+      text-align: left;
+    }
+
+    #overlay-title .bloodmoon-crest,
+    #overlay-title .title-eyebrow,
+    #overlay-title .title-divider {
+      display: none;
+    }
+
+    #overlay-title .title-heading {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0;
+      font-size: clamp(2.6rem, 4.6vw, 4.2rem);
+      letter-spacing: 0.04em;
+    }
+
+    #overlay-title .title-en {
+      font-size: 0.42em;
+      letter-spacing: 0.34em;
+      color: var(--ivory-muted);
+      text-shadow: none;
+    }
+
+    #overlay-title .section-label {
+      text-align: left;
+    }
+
+    #overlay-title .weapon-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    #overlay-title .weapon-card {
+      padding: 10px 14px;
+      gap: 7px;
+    }
+
+    #overlay-title .weapon-card:hover {
+      transform: none;
+    }
+
+    #overlay-title .weapon-name-zh,
+    #overlay-title .weapon-name-en {
+      display: inline-block;
+      margin-right: 8px;
+    }
+
+    #overlay-title .weapon-stats-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    #overlay-title .weapon-stat-item {
+      justify-content: flex-start;
+    }
+
+    #overlay-title .weapon-card[aria-checked='false'] :is(.weapon-desc, .weapon-stats-grid, .weapon-ult-line) {
+      display: none;
+    }
+
+    #overlay-title .title-cta-row,
+    #overlay-title .title-controls-strip {
+      justify-content: flex-start;
+    }
+
+    #overlay-title .records-strip {
+      padding: 0;
+      background: none;
+      border: 0;
+    }
+
+    #overlay-title .record-cell {
+      text-align: left;
+    }
+  }
+
+  /* Phone portrait: the 3D arena fills the screen and the camera follows the hero */
+  @media (max-width: 860px) and (orientation: portrait) {
+    :root[data-render='3d'] .arena-stage {
+      width: 100%;
+      height: 100%;
+      max-height: none;
+      aspect-ratio: auto;
+      margin-top: 0;
+      border: 0;
+      box-shadow: none;
+    }
+
+    :root[data-render='3d'] .touch-controls {
+      background: linear-gradient(180deg, transparent, rgba(12, 9, 9, 0.62) 55%);
+      border: 0;
+      box-shadow: none;
+    }
+
+    #overlay-title {
+      align-items: flex-end;
+      background: linear-gradient(180deg, rgba(12, 9, 9, 0) 14%, rgba(12, 9, 9, 0.9) 40%);
+    }
+
+    #overlay-title .title-panel {
+      margin: auto auto 0;
+      padding: 0 4px 6px;
+      background: none;
+      border: 0;
+      box-shadow: none;
+    }
+
+    #overlay-title :is(.bloodmoon-crest, .title-eyebrow, .title-divider, .records-strip, .title-controls-strip, .section-label) {
+      display: none;
+    }
+
+    #overlay-title .title-heading {
+      flex-direction: column;
+      align-items: center;
+      gap: 0;
+      font-size: 2.5rem;
+    }
+
+    #overlay-title .title-en {
+      font-size: 0.4em;
+      letter-spacing: 0.34em;
+      color: var(--ivory-muted);
+    }
+
+    #overlay-title .weapon-card[aria-checked='false'] :is(.weapon-desc, .weapon-stats-grid, .weapon-ult-line) {
+      display: none;
+    }
+
+    #overlay-title .title-cta-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    #overlay-title .title-cta-row .btn {
+      grid-column: auto;
+      width: 100%;
+      justify-content: center;
+      padding-inline: 6px;
+    }
+
+    #overlay-title .title-cta-row :is(#btn-start-run, #btn-continue-run) {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .altar-row {
+      grid-template-columns: 26px minmax(0, 1fr) auto;
+      gap: 8px;
+    }
+
+    .altar-row .btn {
+      min-width: 84px;
+      padding-inline: 10px;
+    }
   }
 }

@@ -371,6 +371,8 @@ export interface Projectile {
   age: number;
   maxAge: number;
   element?: ElementId;
+  /** Enemies a piercing projectile already struck (each enemy is hit once). */
+  hitUids?: number[];
 }
 
 export type HazardKind =
@@ -408,7 +410,10 @@ export type EnemyArchetypeId =
   | 'charger'
   | 'obelisk'
   | 'crusher'
-  | 'splitter';
+  | 'splitter'
+  | 'bomber'
+  | 'warden'
+  | 'wraith';
 
 export type BossId = 'iron_reaper' | 'storm_twins' | 'crimson_sovereign';
 
@@ -602,6 +607,9 @@ export type CombatEvent =
   | { type: 'burrow_erupt'; x: number; y: number; radius: number; hitCount: number; color: string }
   | { type: 'ultimate'; x: number; y: number; radius: number; weaponId: WeaponId }
   | { type: 'lightning_arc'; fromX: number; fromY: number; toX: number; toY: number; damage: number }
+  | { type: 'guard'; x: number; y: number; angle: number }
+  | { type: 'blink'; x: number; y: number; toX: number; toY: number }
+  | { type: 'revive'; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number; damage: number; color: string }
   | { type: 'frost_shatter'; x: number; y: number; radius: number; damage: number }
   | { type: 'enemy_die'; x: number; y: number; defId: EnemyArchetypeId | BossId; isBoss: boolean; color: string }
@@ -770,6 +778,9 @@ export interface UIState {
     canReroll: boolean;
   } | null;
   telemetry: RunTelemetry;
+  revivesLeft: number;
+  lastAshEarned: number;
+  godModeReduction: number;
   hasSavedRun: boolean;
   meta: MetaProgress;
   settings: GameSettings;
@@ -806,6 +817,7 @@ export interface OnboardingProgress {
 }
 
 export type TouchLayoutPreset = 'arc' | 'large' | 'compact';
+export type QualityPreset = 'auto' | 'low' | 'medium' | 'high';
 
 export interface GameSettings {
   masterVolume: number;
@@ -818,6 +830,11 @@ export interface GameSettings {
   showHints: boolean;
   desktopAutoAim: boolean;
   touchLayout?: TouchLayoutPreset;
+  /** Assist: damage reduction that starts at 20% and grows 2% per death (max 60%). */
+  godMode: boolean;
+  reduceFlashes: boolean;
+  highContrastBullets: boolean;
+  quality: QualityPreset;
 }
 
 export interface RunRecord {
@@ -834,6 +851,7 @@ export interface RunRecord {
   perfectDodges: number;
   kills: number;
   durationSec: number;
+  ashEarned: number;
 }
 
 export interface MetaProgress {
@@ -852,6 +870,11 @@ export interface MetaProgress {
   discoveredEnemies: string[];
   discoveredBosses: string[];
   runHistory: RunRecord[];
+  /** Permanent currency earned from runs. */
+  ash: number;
+  upgrades: Record<string, number>;
+  /** Deaths suffered while God Mode is on; raises its damage reduction. */
+  assistDeaths: number;
 }
 
 export interface SavedRunData {
@@ -875,6 +898,12 @@ export interface SavedRunData {
   activeRelics: string[];
   telemetry: RunTelemetry;
   pendingRewardType?: DoorRewardType;
+  runId?: string;
+  layoutSeed?: number;
+  /** Set when the room was already cleared, so resuming never respawns its enemies. */
+  roomCleared?: boolean;
+  doorRewards?: [DoorRewardType, DoorRewardType];
+  revivesLeft?: number;
 }
 
 export interface TickResult {
