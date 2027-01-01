@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { getWeaponDef } from '../data/weapons';
 import { PALETTE, PlayerState, WeaponId } from '../types';
 import { actorClock, ActorUniforms, ball, blade, createActorMaterial, cyl, gem, PartBuilder, Surface, torus } from './parts';
-import { ActorAsset, BoneRole, GlbActor, glbLibrary } from './glbAssets';
+import { ActorAsset, atMotion, GlbActor, motionAt, reachToClip, glbLibrary } from './glbAssets';
+import { Balance, Gait, smooth, swing, SwingPhase, wrapAngle } from './motion';
 import { BRONZE, buildRig, rigJobs, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, SculptJob, STEEL } from './rig';
 import { bladeOutline, lock, P3, Sculpt, sculpt, skirt } from './sculpt';
 import { clamp, damp, lerp, lerpAngle, wx, wz } from './space';
@@ -416,16 +417,15 @@ class Drape {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
-const FRONT = new THREE.Vector3(1, 0, 0);
 const SIDE = new THREE.Vector3(0, 0, 1);
 const NECK = new THREE.Vector3();
 
-interface Portrait { clip: string; at?: number; /** Rolls the weapon in the fist so its blade faces the lens. */ roll?: number; turns: Array<[BoneRole, THREE.Vector3, number]> }
-/** Title stances: a frame of a clip, then a few joints turned by hand. */
+interface Portrait { clip: string; at: number; /** Rolls the weapon in the fist so its blade faces the lens. */ roll?: number }
+/** Title stances: one frame of a clip, worn over the breathing idle. */
 export const PORTRAITS: Record<WeaponId, Portrait> = {
-  katana: { clip: 'Idle_Shield', turns: [['neck', SIDE, 0.1]] },
-  daggers: { clip: 'Attack_C', at: 0.3, turns: [['neck', SIDE, 0.12]] },
-  scythe: { clip: 'Attack_Heavy', at: 0.2, roll: 1.35, turns: [['neck', SIDE, 0.08]] },
+  katana: { clip: 'Idle_Shield', at: 0.2 },
+  daggers: { clip: 'Attack_C', at: 0.3 },
+  scythe: { clip: 'Attack_Heavy', at: 0.2, roll: 1.35 },
 };
 
 export class HeroModel {
@@ -446,6 +446,18 @@ export class HeroModel {
   /** Hangs the cape from the model's neck without inheriting the bone's twist. */
   private readonly capeMount = new THREE.Group();
   private deadFor = 0;
+  private readonly gait = new Gait({ start: 32, stop: 16, full: 165 });
+  private readonly balance = new Balance();
+  /** Last frame's combo step and phase, or -1; tells a new swing from the same one going on. */
+  private stage = -1;
+  private wasDashing = false;
+  private wasAlive = true;
+  private wasHurt = false;
+  private dash = 0;
+  private twist = 0;
+  private offHand = 0;
+  private whirl = 0;
+  private roll = 0;
   private readonly cloth: THREE.Material;
 
   /** `echo` builds the see-through double left behind by a dash. */
@@ -467,6 +479,7 @@ export class HeroModel {
     if (this.weapon === id && (this.actor || !asset)) return;
     this.weapon = id;
     this.flourish = 1;
+    this.actor?.capture(0.11);
     if (asset) {
       this.armModel(asset, id);
       return;
@@ -506,89 +519,97 @@ export class HeroModel {
   }
 
   /** Chooses clips for the rigged model and layers the small touches on top. */
-  private drive(a: GlbActor, p: PlayerState, time: number, dt: number, title: boolean, speed: number): void {
-    const moving = speed > 25;
+  private drive(a: GlbActor, p: PlayerState, time: number, dt: number, title: boolean): void {
     const attacking = p.attackState !== 'idle';
+    const dashing = p.dashTimer > 0 && !attacking;
     const t = clamp(p.attackTimer / Math.max(0.001, p.attackDuration), 0, 1);
     this.deadFor = p.alive ? 0 : this.deadFor + dt;
-    let rate = 14;
-    let steer = 0;
+    const hurt = p.hitFlash > 0 && a.has('hit') && !attacking && !dashing;
+    const spinning = attacking && p.weaponId === 'scythe' && p.comboIndex === 2 && p.attackState === 'active';
 
-    const idle = a.clip('idle');
+    // A move that starts inherits the pose it interrupts
+    const stage = attacking ? p.comboIndex * 3 + ['windup', 'active', 'recover'].indexOf(p.attackState) : -1;
+    const sameSwing = this.stage >= 0 && Math.floor(stage / 3) === Math.floor(this.stage / 3) && stage >= this.stage;
+    if (attacking && !sameSwing && (this.stage >= 0 || this.dash > 0)) a.capture(0.075, true);
+    else if (dashing && !this.wasDashing) a.capture(0.1, true);
+    else if (!dashing && this.wasDashing) a.capture(0.1);
+    else if (p.alive !== this.wasAlive) a.capture(0.11);
+    else if (hurt && !this.wasHurt) a.capture(0.08);
+    [this.stage, this.wasDashing, this.wasAlive, this.wasHurt] = [stage, dashing, p.alive, hurt];
+
+    const still = title || dashing || !p.alive;
+    this.gait.update(still ? 0 : p.vx, still ? 0 : p.vy, this.yaw, dt);
+    const g = this.gait;
+    const idle = (title && a.asset.named('Idle')) || a.clip('idle');
     const run = a.clip('run') ?? idle;
-    if (moving) {
-      // Legs follow the direction of travel; past a right angle they run backwards
-      let rel = Math.atan2(Math.sin(Math.atan2(p.vy, p.vx) - this.yaw), Math.cos(Math.atan2(p.vy, p.vx) - this.yaw));
-      const back = Math.abs(rel) > 1.75;
-      if (back) rel -= Math.sign(rel) * Math.PI;
-      steer = rel * 0.85;
-      const pace = clamp(speed / 165, 0.6, 1.9) * (back ? -0.9 : 1);
-      a.play('lower', run, { speed: pace });
-      a.play('upper', run, { speed: pace });
-    } else {
-      a.play('lower', idle);
-      a.play('upper', idle);
+    let rate = 11;
+    for (const part of ['lower', 'upper'] as const) {
+      a.play(part, idle, { speed: title ? 0.85 : 1 });
+      a.play(part, run, { speed: g.pace, weight: g.blend });
     }
 
-    this.arms[0].rotation.x = title ? (PORTRAITS[p.weaponId].roll ?? 0) : 0;
-    let swing = 0;
+    let twist = 0;
     if (attacking) {
-      const list = this.actor!.asset.clips.attack;
+      const count = a.asset.clips.attack?.length ?? 0;
       const clip = a.clip('attack', p.comboIndex);
-      const dir = p.comboIndex === 1 ? -1 : 1;
+      const cut = swing(p.attackState as SwingPhase, t);
       if (clip) {
-        const [s0, s1] = clip.strike;
-        const at = p.attackState === 'windup' ? lerp(Math.max(0, s0 - 0.16), s0, t) : p.attackState === 'active' ? lerp(s0, s1, 1 - (1 - t) ** 1.6) : lerp(s1, Math.min(1, s1 + 0.22), t);
-        a.play('upper', clip, { at });
-        if (!moving) a.play('lower', clip, { at });
-        rate = 42;
+        const at = reachToClip(clip, cut.reach, 70, 60);
+        // The guard comes back up while the blade coasts, so the body never stands frozen
+        const hold = p.attackState === 'recover' ? 1 - 0.5 * smooth(t) : 1;
+        a.play('upper', clip, { at, weight: hold });
+        a.play('lower', clip, { at, weight: hold * (1 - g.blend) });
+        rate = p.attackState === 'recover' ? 14 : 21;
       }
-      const e = p.attackState === 'windup' ? -t : p.attackState === 'active' ? lerp(-1, 1, 1 - (1 - t) ** 2) : 1 - t;
       // Extra body turn: a little to sell the clip, a lot when the model has no swing of its own
-      swing = e * dir * (!clip ? 1 : (list?.length ?? 0) < 3 && p.comboIndex ? 0.5 : 0.22);
-    } else if (p.hitFlash > 0 && a.has('hit')) {
-      a.play('upper', a.clip('hit'), { at: 1 - clamp(p.hitFlash / 0.22, 0, 1) });
-      rate = 30;
+      twist = cut.twist * (p.comboIndex === 1 ? -1 : 1) * (!clip ? 1 : count < 3 && p.comboIndex ? 0.5 : 0.22);
+    } else if (hurt) {
+      a.play('upper', a.clip('hit'), { at: 1 - clamp(p.hitFlash / 0.22, 0, 1), weight: 0.85 });
+      rate = 18;
     }
-    const dashing = p.dashTimer > 0;
-    if (dashing && !attacking) {
+    // The dash pose eases off after the burst instead of ending with it
+    this.dash = dashing ? 1 : attacking ? 0 : Math.max(0, this.dash - dt / 0.13);
+    if (this.dash > 0) {
       const clip = a.clip('dash');
-      const at = 0.18 + 0.3 * (1 - clamp(p.dashTimer / 0.17, 0, 1));
-      a.play('upper', clip, { at });
-      a.play('lower', clip, { at });
-      if (clip) steer = 0;
-      rate = 40;
+      const done = dashing ? 1 - clamp(p.dashTimer / 0.17, 0, 1) : 1;
+      const at = clip && atMotion(clip.motion, lerp(motionAt(clip.motion, 0.18), motionAt(clip.motion, 0.48), done)) + (dashing ? 0 : (1 - this.dash) * 0.1);
+      for (const part of ['lower', 'upper'] as const) a.play(part, clip, { at, weight: smooth(this.dash) });
+      rate = dashing ? 21 : 13;
     }
     if (!p.alive) {
       const clip = a.clip('death');
-      const at = clip ? (this.deadFor * 1.5) / clip.duration : 0;
-      a.play('upper', clip, { at });
-      a.play('lower', clip, { at });
-      steer = 0;
-    }
-    if (title) {
-      const pose = PORTRAITS[p.weaponId];
-      const clip = a.asset.named(pose.clip) ?? idle;
-      a.play('upper', clip, { at: pose.at });
-      a.play('lower', clip, { at: pose.at });
+      for (const part of ['lower', 'upper'] as const) a.play(part, clip, { at: clip ? (this.deadFor * 1.5) / clip.duration : 0 });
+      rate = 14;
     }
     a.step(dt, rate);
 
-    if (steer) a.steer(steer);
-    if (title) for (const [role, axis, angle] of PORTRAITS[p.weaponId].turns) a.turn(role, axis, angle + Math.sin(time * 1.5) * 0.012);
-    if (swing) {
-      a.turn('spine', UP, swing * 0.7);
-      if (!a.has('attack')) a.turn('upperArmR', UP, swing * 1.3);
-    }
-    // The off hand crosses over with the second dagger
-    if (attacking && p.weaponId === 'daggers') a.turn('upperArmL', UP, -swing * 4.2);
-    const spin = attacking && p.weaponId === 'scythe' && p.comboIndex === 2 && p.attackState === 'active' ? (1 - (1 - t) ** 2) * Math.PI * 2 : 0;
-    a.root.rotation.set(0, spin, dashing ? (a.has('dash') ? -0.16 : -0.6) : !a.has('run') && moving ? -0.14 : 0);
-    if (!a.has('death') && !p.alive) a.root.rotation.z = Math.min(1.45, this.deadFor * 3);
+    const portrait = PORTRAITS[p.weaponId];
+    a.wear(title ? (a.asset.named(portrait.clip) ?? null) : null, portrait.at, idle, title ? 6 : 14, dt);
+    this.roll = lerp(this.roll, title ? (portrait.roll ?? 0) : 0, damp(title ? 7 : 20, dt));
+    this.arms[0].rotation.x = this.roll;
+    // In the portrait a new weapon grows into the hand while the hero turns
+    const drawn = title ? smooth(clamp((1 - this.flourish) * 3.2, 0.001, 1)) : 1;
+    this.arms.forEach((m) => m.scale.setScalar(drawn));
+    a.steer(g.steer);
+    if (title) a.turn('neck', SIDE, 0.1 + Math.sin(time * 1.5) * 0.015);
+    this.twist = lerp(this.twist, twist, damp(26, dt));
+    a.turn('spine', UP, this.twist * 0.7);
+    if (!a.has('attack')) a.turn('upperArmR', UP, this.twist * 1.3);
+    // The off hand crosses over with the second dagger, shared between shoulder and elbow
+    this.offHand = lerp(this.offHand, attacking && p.weaponId === 'daggers' ? clamp(-twist * 3, -0.62, 0.62) : 0, damp(20, dt));
+    a.turn('upperArmL', UP, this.offHand);
+    a.turn('lowerArmL', UP, this.offHand * 0.45);
+    a.settle(dt);
+
+    // An interrupted whirl turns back by the short way
+    this.whirl = spinning ? swing('active', t).reach * Math.PI * 2 : lerp(wrapAngle(this.whirl), 0, damp(16, dt));
+    const tilt = this.dash * (a.has('dash') ? -0.16 : -0.6) + (a.has('run') ? 0 : -0.14 * g.blend) + (a.has('death') || p.alive ? 0 : 1.45);
+    this.balance.update(still ? 0 : p.vx, still ? 0 : p.vy, this.yaw, dt, tilt, dashing ? 24 : 13);
+    a.root.rotation.set(this.balance.bank, this.whirl, this.balance.lean);
 
     if (!a.locate('neck', NECK) && !a.locate('chest', NECK)) NECK.set(0, a.height * 0.84, 0);
-    this.capeMount.position.set(NECK.x + 0.005, NECK.y - 0.5, NECK.z).applyAxisAngle(UP, spin);
-    this.capeMount.rotation.y = spin;
+    this.capeMount.position.set(NECK.x + 0.005, NECK.y - 0.5, NECK.z).applyEuler(a.root.rotation);
+    this.capeMount.rotation.y = this.whirl;
   }
 
   update(p: PlayerState, time: number, dt: number, title: boolean): void {
@@ -602,9 +623,9 @@ export class HeroModel {
     const attacking = p.attackState !== 'idle';
     const target = title ? 1.2 : dashing ? Math.atan2(p.dashDirY, p.dashDirX) : p.aimAngle;
     const before = this.yaw;
-    this.yaw = lerpAngle(this.yaw, target, damp(attacking ? 40 : 18, dt));
+    this.yaw = lerpAngle(this.yaw, target, damp(attacking ? 28 : 16, dt));
     this.flourish = title ? Math.max(0, this.flourish - dt * 1.35) : 0;
-    const spin = this.flourish ** 3;
+    const spin = smooth(this.flourish);
     this.root.rotation.set(0, -this.yaw + spin * Math.PI * 2, 0);
 
     let sink = 0;
@@ -615,7 +636,7 @@ export class HeroModel {
     this.root.visible = sink < 0.98;
 
     actorClock.value = time;
-    if (this.actor) this.drive(this.actor, p, time, dt, title, speed);
+    if (this.actor) this.drive(this.actor, p, time, dt, title);
     else this.poseRig(p, time, title, speed, dashing);
 
     const lift = clamp(speed / 380, 0, 1.4) + (dashing ? 0.5 : 0);

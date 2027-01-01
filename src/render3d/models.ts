@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { GlbActor, glbLibrary } from './glbAssets';
+import { GlbActor, glbLibrary, reachToClip } from './glbAssets';
+import { Balance, Gait, smooth, swing } from './motion';
 import { getBossDef, getEnemyDef } from '../data/enemies';
 import { EnemyArchetypeId, EnemyInstance, PALETTE } from '../types';
 import { ActorUniforms, ball, blade, cone, createActorMaterial, cyl, facet, gem, lathe, PartBuilder, Surface, torus } from './parts';
@@ -644,6 +645,12 @@ export class EnemyModel {
   private readonly fling = new THREE.Vector3();
   private tumble = 0;
   private guard = 0;
+  private twist = 0;
+  private stride = 0;
+  private sway = 0;
+  private wasStunned = false;
+  private readonly gait: Gait;
+  private readonly balance: Balance;
 
   constructor(e: EnemyInstance) {
     const { material, uniforms } = createActorMaterial(e.elite ? PALETTE.gold : '#5f7488');
@@ -664,6 +671,8 @@ export class EnemyModel {
     this.baseScale = e.radius / baseRadius;
     this.bodyY = this.rig?.body.position.y ?? 0;
     this.yaw = e.facing;
+    this.gait = new Gait({ start: 18, stop: 9, full: 70 * this.baseScale });
+    this.balance = new Balance(e.isBoss ? 0.8 : 1.2);
   }
 
   /** World height of the model, used to place health bars and text. */
@@ -686,6 +695,7 @@ export class EnemyModel {
 
   /** Plays the dissolve after the simulation has dropped this enemy. */
   updateDeath(dt: number): void {
+    if (this.deathT === 0) this.actor?.capture(0.09);
     this.deathT += dt;
     const t = clamp(this.deathT / DEATH_TIME, 0, 1);
     this.uniforms.uDissolve.value = t;
@@ -693,7 +703,8 @@ export class EnemyModel {
       const clip = this.actor.clip('death');
       this.actor.play('upper', clip, { at: t * 0.5 });
       this.actor.play('lower', clip, { at: t * 0.5 });
-      this.actor.step(dt, 20);
+      this.actor.step(dt, 14);
+      this.actor.settle(dt);
     }
     if (this.tumble === 0) {
       this.root.position.y += dt * 0.35;
@@ -733,7 +744,7 @@ export class EnemyModel {
     this.root.rotation.set(0, -this.yaw, 0);
     this.root.scale.setScalar(1.1 * this.baseScale * lerp(0.6, 1, this.spawnT));
 
-    if (this.actor) this.drive(this.actor, e, speed, windup, t, time, step);
+    if (this.actor) this.drive(this.actor, e, windup, t, time, step);
     else if (this.rig) this.poseRig(this.rig, e, speed, windup, attack, time, step);
 
     this.uniforms.uFlash.value = clamp(e.hitFlash / 0.14, 0, 1) * 0.85;
@@ -742,53 +753,72 @@ export class EnemyModel {
   }
 
   /** Chooses clips for a rigged model from what the simulation says the enemy is doing. */
-  private drive(a: GlbActor, e: EnemyInstance, speed: number, windup: number, t: number, time: number, dt: number): void {
-    const moving = speed > 14;
+  private drive(a: GlbActor, e: EnemyInstance, windup: number, t: number, time: number, dt: number): void {
     const striking = e.state === 'attack';
     const busy = e.state === 'windup' || striking;
-    if (busy && !this.wasBusy) this.swings++;
-    this.wasBusy = busy;
     const stunned = e.state === 'stunned';
+    if (busy && !this.wasBusy) {
+      this.swings++;
+      a.capture(0.1);
+    } else if (stunned !== this.wasStunned) a.capture(0.11);
+    this.wasBusy = busy;
+    this.wasStunned = stunned;
+
+    const g = this.gait;
+    g.update(e.vx, e.vy, this.yaw, dt);
     const idle = a.clip('idle');
     const run = a.clip('run') ?? idle;
-    const gait = moving ? run : idle;
-    const pace = moving && run !== idle ? clamp(speed / (this.baseScale * 70), 0.6, 2.2) : 1;
-    let rate = 12;
-    a.play('lower', gait, { speed: pace });
+    const warden = e.defId === 'warden';
+    let rate = 11;
+    a.play('lower', idle);
+    a.play('upper', idle);
+    a.play('lower', run, { speed: run === idle ? 1 : g.pace, weight: g.blend });
     // The warden keeps his shield up while he walks
-    a.play('upper', e.defId === 'warden' ? idle : gait, { speed: e.defId === 'warden' ? 1 : pace });
+    if (!warden) a.play('upper', run, { speed: run === idle ? 1 : g.pace, weight: g.blend });
     const clip = a.clip('attack', this.swings + e.uid);
-    if (clip && (busy || e.state === 'recover')) {
-      const [s0, s1] = clip.strike;
-      const at = e.state === 'windup' ? lerp(Math.max(0, s0 - 0.3), s0, 1 - (1 - t) ** 2) : striking ? lerp(s0, s1, Math.min(1, t * 1.5)) : lerp(s1, Math.min(1, s1 + 0.3), t);
-      a.play('upper', clip, { at });
-      if (!moving || striking) a.play('lower', clip, { at });
-      rate = striking ? 36 : 14;
+    let twist = 0;
+    if (busy || e.state === 'recover') {
+      // The blow lands early in the attack state; the rest of it is follow-through
+      const cut = swing(striking ? 'active' : e.state === 'windup' ? 'windup' : 'recover', striking ? Math.min(1, t * 1.4) : t);
+      if (clip) {
+        const at = reachToClip(clip, cut.reach, 130, 90);
+        // Breathing returns while the enemy recovers, instead of a frozen last frame
+        const hold = e.state === 'recover' ? 1 - 0.6 * smooth(t) : 1;
+        a.play('upper', clip, { at, weight: hold });
+        a.play('lower', clip, { at, weight: hold * (striking ? 1 : 1 - g.blend) });
+        rate = striking ? 20 : 12;
+      } else twist = cut.twist;
     } else if (stunned) {
       a.play('upper', a.clip('hit'), { at: 0.45 + Math.sin(time * 4) * 0.12 });
     }
     a.step(dt, rate);
 
-    if (!clip && busy) {
-      a.turn('spine', UP, striking ? lerp(-0.6, 0.8, t) : -0.6 * windup);
-      a.turn('upperArmR', UP, striking ? lerp(-1, 1.2, t) : -windup);
-    }
+    a.steer(g.steer);
+    this.twist = lerp(this.twist, twist, damp(20, dt));
+    a.turn('spine', UP, this.twist * 0.7);
+    a.turn('upperArmR', UP, this.twist);
     // Shield lowers whenever the guard is actually down, so the opening is visible
-    if (e.defId === 'warden') {
-      const open = stunned || e.state === 'recover';
-      this.guard = lerp(this.guard, open ? 1 : 0, damp(12, dt));
+    if (warden) {
+      this.guard = lerp(this.guard, stunned || e.state === 'recover' ? 1 : 0, damp(12, dt));
       a.turn('upperArmL', UP, this.guard * 1.2);
     }
-    const lunge = striking ? -0.2 * (1 - t) : windup * 0.12;
-    const roll = stunned ? Math.sin(time * 5) * 0.12 : 0;
-    a.root.rotation.set(roll, 0, lerp(a.root.rotation.z, stunned ? 0.16 : lunge - (HOVERS.has(e.defId) && moving ? 0.14 : 0), damp(16, dt)));
+    a.settle(dt);
+
+    // Coil back, throw the weight forward, then rock upright; a hit knocks the body back a little
+    const weight = e.isBoss ? 1.25 : 1;
+    let lean = stunned ? 0.16 : striking ? -0.24 * (1 - t) * weight : windup * 0.14 * weight;
+    if (HOVERS.has(e.defId)) lean -= 0.14 * g.blend;
+    if (e.hitFlash > 0 && !busy) lean += 0.07 / weight;
+    this.balance.update(e.vx, e.vy, this.yaw, dt, lean, striking ? 20 : 10);
+    this.sway = lerp(this.sway, stunned ? 0.12 : 0, damp(10, dt));
+    a.root.rotation.set(this.balance.bank + Math.sin(time * 5) * this.sway, 0, this.balance.lean);
   }
 
   /** Moves a sculpted figure, which has rigid limbs instead of a skeleton. */
   private poseRig(r: Rig, e: EnemyInstance, speed: number, windup: number, attack: number, time: number, step: number): void {
     const stunned = e.state === 'stunned';
     const sw = Math.sin(this.phase);
-    const moving = clamp(speed / 90, 0, 1);
+    const moving = (this.stride = lerp(this.stride, clamp(speed / 90, 0, 1), damp(12, step)));
     if (r.legR) r.legR.rotation.z = sw * 0.7 * moving;
     if (r.legL) r.legL.rotation.z = -sw * 0.7 * moving;
 
