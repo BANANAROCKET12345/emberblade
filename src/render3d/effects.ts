@@ -57,6 +57,7 @@ export class ParticleSystem {
     this.geo.index = quad.index;
     this.geo.setAttribute('position', quad.attributes.position);
     this.geo.setAttribute('uv', quad.attributes.uv);
+    quad.dispose(); // Only the wrapper: its arrays live on in this.geo
     const attr = (name: string, arr: Float32Array, n: number) => {
       const a = new THREE.InstancedBufferAttribute(arr, n);
       a.setUsage(THREE.DynamicDrawUsage);
@@ -225,6 +226,14 @@ const DECAL_INDEX: Record<FloorDecal['kind'], number> = { scorch: 0, slash: 1, c
 const MAX_DECALS = 48;
 const MAX_SHOTS = 96;
 const MAX_PICKUPS = 64;
+
+/** Falling cut, rising back-cut, then a nearly level whirl; heavier weapons swing flatter. */
+export function slashRoll(s: Pick<SlashArc, 'weaponId' | 'comboStep' | 'arcSpan' | 'dashStrike'>): number {
+  if (s.arcSpan > 5) return 0.1;
+  const lean = s.weaponId === 'daggers' ? 0.62 : s.weaponId === 'scythe' ? 0.3 : 0.48;
+  if (s.dashStrike) return -lean * 0.5;
+  return s.comboStep === 0 ? lean : s.comboStep === 1 ? -lean : lean * 0.55;
+}
 
 /** All combat effects that are not characters: telegraphs, slashes, shots, bolts, decals. */
 export class CombatEffects {
@@ -451,7 +460,7 @@ export class CombatEffects {
     this.commit(this.blades, blades.length);
   }
 
-  updateSlashes(arcs: SlashArc[], shots: Projectile[]): void {
+  updateSlashes(arcs: SlashArc[], shots: Projectile[], hero: Vec2): void {
     this.slashes.begin();
     // Sword waves are crescents that keep flying
     for (const p of shots) {
@@ -462,6 +471,7 @@ export class CombatEffects {
       const d = wl(range) * 2.08;
       mesh.position.set(wx(p.x - Math.cos(a) * range * 0.8), 0.6, wz(p.y - Math.sin(a) * range * 0.8));
       mesh.scale.set(d, 1, d);
+      mesh.rotation.set(0, 0, 0);
       u.uA.value = a;
       u.uSpan.value = 1.7;
       u.uT.value = 0.22 + clamp(p.age / p.maxAge, 0, 1) * 0.5;
@@ -471,19 +481,34 @@ export class CombatEffects {
       u.uC2.value.set(PALETTE.ivory);
     }
     for (const s of arcs) {
-      const { mesh, u } = this.slashes.next();
-      const d = wl(s.range) * (2.08 + (s.tier ?? 0) * 0.13);
-      mesh.position.set(wx(s.x), s.isUltimate ? 0.5 : 0.78, wz(s.y));
-      mesh.scale.set(d, 1, d);
-      u.uA.value = s.angle;
-      u.uSpan.value = Math.min(Math.PI * 2, s.arcSpan * 1.08);
-      u.uT.value = clamp(s.age / s.duration, 0, 1);
-      u.uDir.value = s.comboStep === 1 ? -1 : 1;
-      u.uFull.value = s.isParryFlash || s.isUltimate ? 1 : 0;
-      u.uC.value.set(s.color);
-      u.uC2.value.set(s.accent);
+      const t = clamp(s.age / s.duration, 0, 1);
+      const full = s.isParryFlash || (s.isUltimate && s.arcSpan > 6);
+      const at = s.fixed || s.isParryFlash ? s : hero;
+      const roll = full ? 0 : slashRoll(s);
+      this.ribbon(s, at, t, roll, s.comboStep === 1 ? -1 : 1);
+      // The off hand follows a beat later and crosses the first cut
+      if (s.weaponId === 'daggers' && !full && !s.fixed) this.ribbon(s, at, clamp(t * 1.12 - 0.12, 0, 1), -roll, s.comboStep === 1 ? 1 : -1, 0.86);
     }
     this.slashes.end();
+  }
+
+  /** One blade trail. It travels with the hero but keeps the direction and tilt the swing began with. */
+  private ribbon(s: SlashArc, at: Vec2, t: number, roll: number, dir: number, size = 1): void {
+    const { mesh, u } = this.slashes.next();
+    const d = wl(s.range) * (2.08 + (s.tier ?? 0) * 0.13) * size;
+    // The low side must stay above the floor, however long the weapon is
+    const tilt = Math.sign(roll) * Math.min(Math.abs(roll), Math.asin(Math.min(1, 1.5 / d)));
+    mesh.position.set(wx(at.x), s.isUltimate && !roll ? 0.5 : 0.82, wz(at.y));
+    mesh.scale.set(d, 1, d);
+    mesh.rotation.set(tilt, -s.angle, 0, 'YXZ');
+    u.uA.value = 0;
+    u.uSpan.value = Math.min(Math.PI * 2, s.arcSpan * 1.08);
+    u.uT.value = t;
+    u.uDir.value = dir;
+    u.uFull.value = s.isParryFlash || (s.isUltimate && s.arcSpan > 6) ? 1 : 0;
+    u.uC.value.set(s.color);
+    u.uC2.value.set(s.accent);
+    if (s.dashStrike) u.uC2.value.multiplyScalar(1.5);
   }
 
   updateHazards(list: HazardZone[], time: number): void {

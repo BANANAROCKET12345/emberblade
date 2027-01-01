@@ -470,7 +470,7 @@ export const BOONS: BoonDef[] = [
     nameEn: 'RED WHIRL',
     rarity: 'epic',
     technique: true,
-    description: '连招第三击变成环身一周的回旋斩，每命中一名敌人恢复 1 点生命。',
+    description: '连招第三击变成环身一周的回旋斩，每命中一名敌人恢复 1 点生命。双刃和巨镰本就回旋：范围 +20%，每个敌人多挨一刀，吸血翻倍。',
     shortStat: '第三击变为回旋斩并吸血',
     icon: 'whirl',
     color: PALETTE.crimsonBright,
@@ -480,7 +480,7 @@ export const BOONS: BoonDef[] = [
 ];
 
 /**
- * 3 Legendary Duo Boons (双重神佑) — unlock when player owns at least 1 Boon of both elements.
+ * 6 Legendary Duo Boons (双重神佑) — unlock when player owns at least 1 Boon of both elements.
  */
 export const DUO_BOONS: DuoBoonDef[] = [
   {
@@ -521,6 +521,45 @@ export const DUO_BOONS: DuoBoonDef[] = [
     color: PALETTE.crimson,
     accent: PALETTE.volt,
     effects: { critCrimsonLightning: 48, guaranteedCritBonusDuration: 2.0 },
+  },
+  {
+    id: 'duo_boiling_blood',
+    elements: ['ember', 'blood'],
+    name: '沸血焚身',
+    nameEn: 'BOILING BLOOD',
+    rarity: 'duo',
+    description: '【炽炎 × 血月】每次斩击都附加流血；流血爆发时，正在灼烧的敌人会炸开（58 范围伤）并点燃周围。',
+    shortStat: '流血爆发引燃连环血爆',
+    icon: 'burst',
+    color: PALETTE.crimsonBright,
+    accent: PALETTE.ember,
+    effects: { bleedApply: 1, bleedBurstDamage: 24, boilingBloodDamage: 58 },
+  },
+  {
+    id: 'duo_superconduct',
+    elements: ['frost', 'volt'],
+    name: '极寒超导',
+    nameEn: 'SUPERCONDUCTOR',
+    rarity: 'duo',
+    description: '【霜刃 × 雷殛】闪电劈中带寒霜的敌人时释放超导脉冲：34 范围伤并冻结 0.7 秒。每个敌人 1.4 秒一次。',
+    shortStat: '雷击寒霜触发冻结脉冲',
+    icon: 'storm',
+    color: PALETTE.voltBright,
+    accent: PALETTE.frost,
+    effects: { superconductDamage: 34, elementalDamageMult: 1.15 },
+  },
+  {
+    id: 'duo_crimson_ice',
+    elements: ['frost', 'blood'],
+    name: '血晶寒狱',
+    nameEn: 'BLOOD CRYSTAL',
+    rarity: 'duo',
+    description: '【霜刃 × 血月】击杀带寒霜的敌人会迸出 4 枚血晶追猎其他敌人，每枚 30 伤，命中为你吸回 1 点生命。',
+    shortStat: '击杀寒霜敌人迸射血晶',
+    icon: 'spikes',
+    color: PALETTE.frostBright,
+    accent: PALETTE.crimson,
+    effects: { bloodCrystals: 4, bloodCrystalDamage: 30 },
   },
 ];
 

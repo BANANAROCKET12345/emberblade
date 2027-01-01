@@ -84,6 +84,8 @@ export interface ActorUniforms {
   uRim: { value: THREE.Color };
   /** Flat fill light that keeps dark costumes readable in the darker acts. */
   uFill: { value: number };
+  /** Colour that takes over the glowing parts, with its strength in w. */
+  uInfuse: { value: THREE.Vector4 };
 }
 
 export const NOISE_GLSL = /* glsl */ `
@@ -116,11 +118,8 @@ float emblem(vec2 c){
  * Shared PBR actor material. Metalness, roughness and glow come from vertex attributes, and
  * object-space noise adds scratches and wear so flat primitives do not look like plastic.
  */
-export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', opt: { flat?: boolean; cloth?: boolean; uniforms?: ActorUniforms } = {}): {
-  material: THREE.MeshStandardMaterial;
-  uniforms: ActorUniforms;
-} {
-  const uniforms: ActorUniforms = opt.uniforms ?? {
+export function actorUniforms(rim: THREE.ColorRepresentation = '#5a6f86'): ActorUniforms {
+  return {
     uFlash: { value: 0 },
     uFlashColor: { value: new THREE.Color('#ffffff') },
     uFrost: { value: 0 },
@@ -129,7 +128,15 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
     uEdge: { value: new THREE.Color(4, 1.1, 0.25) },
     uRim: { value: new THREE.Color(rim) },
     uFill: { value: 0.04 },
+    uInfuse: { value: new THREE.Vector4(1, 1, 1, 0) },
   };
+}
+
+export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', opt: { flat?: boolean; cloth?: boolean; uniforms?: ActorUniforms } = {}): {
+  material: THREE.MeshStandardMaterial;
+  uniforms: ActorUniforms;
+} {
+  const uniforms: ActorUniforms = opt.uniforms ?? actorUniforms(rim);
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
     flatShading: opt.flat ?? false,
@@ -146,7 +153,7 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
         `#include <common>
         varying vec4 vMre; varying vec3 vObj; uniform float uTime;
         ${opt.cloth ? `varying vec2 vCloth; ${EMBLEM_GLSL}` : ''}
-        uniform float uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim, uEdge;
+        uniform float uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim, uEdge; uniform vec4 uInfuse;
         ${NOISE_GLSL}`,
       )
       .replace(
@@ -184,7 +191,9 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
         '#include <emissivemap_fragment>',
         `float flow = en(vObj*vec3(5.0,8.0,6.0) - vec3(uTime*2.2, uTime*0.7, uTime*0.4));
         flow = vMre.z > 1.0 ? 0.5 + flow*flow*2.0 : 1.0;
-        totalEmissiveRadiance += vColor.rgb*vMre.z*uGlow*0.55*flow + vec3(1.0,0.28,0.08)*gilt*0.14*uGlow;
+        // The build's main element takes over whatever glows
+        vec3 hot = mix(vColor.rgb, uInfuse.rgb, uInfuse.a);
+        totalEmissiveRadiance += hot*vMre.z*uGlow*0.55*flow + vec3(1.0,0.28,0.08)*gilt*0.14*uGlow;
         if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`,
       )
       .replace(
@@ -202,7 +211,7 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
         } else if (isSkin) {
           outgoingLight += diffuseColor.rgb*vec3(0.55,0.16,0.09)*(1.0 - facing)*(0.25 + lit*1.5);
         }
-        outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*rimF*(0.55 + vMre.x*0.7);
+        outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*rimF*(0.8 + vMre.x*0.7);
         outgoingLight = mix(outgoingLight, uFlashColor*0.95, uFlash);
         #include <opaque_fragment>`,
       );

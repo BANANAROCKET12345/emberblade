@@ -13,7 +13,7 @@ import { glbLibrary } from './glbAssets';
 import { ENEMY_MODEL_IDS, enemyJobs, EnemyModel } from './models';
 import { Overlay } from './overlay';
 import { GradeState, PostPipeline, PostQuality } from './post';
-import { clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
+import { AIM_HEIGHT, clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
 
 type Tier = Exclude<QualityPreset, 'auto'>;
 
@@ -57,6 +57,8 @@ export class Renderer3D implements GameRenderer {
   private readonly gl: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(FOV, 1.6, 0.5, 90);
+  /** The camera without shake or recoil: what the mouse points through. */
+  private readonly aimCamera = new THREE.PerspectiveCamera(FOV, 1.6, 0.5, 90);
   private readonly mirror = new THREE.PerspectiveCamera(FOV, 1.6, 0.5, 90);
   private readonly moon = new THREE.DirectionalLight('#ffffff', 2.4);
   private readonly hemi = new THREE.HemisphereLight('#ffffff', '#222222', 0.9);
@@ -96,8 +98,14 @@ export class Renderer3D implements GameRenderer {
   private readonly camOffset = new THREE.Vector3(0, 20, 14);
   private snapCamera = true;
   private portraitShift = -0.03;
+  private heroAt: Vec2 = { x: 0, y: 0 };
   private trauma = 0;
   private punch = 0;
+  private readonly kick = new THREE.Vector3();
+  /** Seconds a menu has covered the arena. */
+  private covered = 0;
+  /** The last cut of a flurry, shown as a double of the hero. */
+  private flicker: { x: number; y: number; angle: number; age: number } | null = null;
   private focusTimer = 0;
   private flashAmount = 0;
   private edgeAmount = 0;
@@ -157,6 +165,7 @@ export class Renderer3D implements GameRenderer {
     sc.far = 44;
     this.moon.shadow.bias = -0.0006;
     this.moon.shadow.normalBias = 0.03;
+    this.moon.shadow.radius = 1.8;
     this.scene.add(this.moon, this.moon.target, this.hemi, this.heroLight, this.burstLight, this.hero.root, this.echo.root, this.chest.root);
 
     this.tier = this.pickTier();
@@ -166,6 +175,7 @@ export class Renderer3D implements GameRenderer {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D overlay context unavailable');
     this.overlay = new Overlay(ctx);
+    this.overlay.steady = this.projector(this.aimCamera);
     canvas.parentElement?.insertBefore(this.glCanvas, canvas);
     canvas.classList.add('is-overlay');
     this.glCanvas.addEventListener('webglcontextlost', this.handleLost);
@@ -253,7 +263,8 @@ export class Renderer3D implements GameRenderer {
     const rect = this.canvas.parentElement?.getBoundingClientRect() ?? this.canvas.getBoundingClientRect();
     this.width = Math.max(1, Math.round(rect.width));
     this.height = Math.max(1, Math.round(rect.height));
-    this.overlayDpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.overlayDpr = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.5 : 2);
+    this.covered = 0;
     this.canvas.width = Math.round(this.width * this.overlayDpr);
     this.canvas.height = Math.round(this.height * this.overlayDpr);
     this.applyResolution();
@@ -275,20 +286,22 @@ export class Renderer3D implements GameRenderer {
 
   clientToArena(clientX: number, clientY: number): Vec2 {
     const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return { x: ARENA_WIDTH / 2, y: ARENA_HEIGHT / 2 };
     const ndc = new THREE.Vector3(((clientX - rect.left) / rect.width) * 2 - 1, 1 - ((clientY - rect.top) / rect.height) * 2, 0.5);
-    ndc.unproject(this.camera).sub(this.camera.position);
-    const t = ndc.y < -1e-4 ? -this.camera.position.y / ndc.y : 200;
+    const eye = this.aimCamera.position;
+    ndc.unproject(this.aimCamera).sub(eye);
+    const t = ndc.y < -1e-4 ? (AIM_HEIGHT - eye.y) / ndc.y : 200;
     return {
-      x: clamp((this.camera.position.x + ndc.x * t) * 40 + ARENA_WIDTH / 2, 0, ARENA_WIDTH),
-      y: clamp((this.camera.position.z + ndc.z * t) * 40 + ARENA_HEIGHT / 2, 0, ARENA_HEIGHT),
+      x: clamp((eye.x + ndc.x * t) * 40 + ARENA_WIDTH / 2, 0, ARENA_WIDTH),
+      y: clamp((eye.z + ndc.z * t) * 40 + ARENA_HEIGHT / 2, 0, ARENA_HEIGHT),
     };
   }
 
   setSettings(partial: Partial<GameSettings>): void {
     this.settings = { ...this.settings, ...partial };
+    this.covered = 0;
     this.fx.highContrast = this.settings.highContrastBullets;
     this.tuneKills();
-    this.overlay.showHints = this.settings.showHints;
     this.overlay.showNumbers = this.settings.showDamageNumbers;
     if (partial.quality !== undefined) {
       const next = this.pickTier();
@@ -321,6 +334,9 @@ export class Renderer3D implements GameRenderer {
     this.overlay.clear();
     this.dying.forEach((m) => m.dispose());
     this.dying = [];
+    this.covered = 0;
+    this.flicker = null;
+    this.kick.set(0, 0, 0);
     this.trauma = this.punch = this.focusTimer = this.flashAmount = this.edgeAmount = this.aberration = 0;
     this.chain.clear();
     this.hero.revive();
@@ -340,6 +356,8 @@ export class Renderer3D implements GameRenderer {
     this.fx.dispose();
     this.post.dispose();
     this.mirrorRT?.dispose();
+    this.bloodMoon?.dispose();
+    this.moon.shadow.map?.dispose();
     this.envMap.dispose();
     this.gl.dispose();
     this.glCanvas.remove();
@@ -355,6 +373,14 @@ export class Renderer3D implements GameRenderer {
 
   private shake(amount: number): void {
     if (this.settings.screenShake) this.trauma = Math.min(1, this.trauma + amount);
+  }
+
+  /** Recoil of the camera against a blow, in world units, with a slight zoom. */
+  private recoil(angle: number, amount: number, zoom = 0.025): void {
+    if (!this.settings.screenShake) return;
+    const k = this.calmMotion ? 0.3 : 1;
+    this.kick.set(-Math.cos(angle) * amount * k, 0, -Math.sin(angle) * amount * k);
+    this.punch = Math.max(this.punch, zoom * k);
   }
 
   private flash(color: string, amount: number): void {
@@ -404,7 +430,12 @@ export class Renderer3D implements GameRenderer {
     switch (ev.type) {
       case 'slash':
         this.sparks(ev.x + Math.cos(ev.angle) * 40, ev.y + Math.sin(ev.angle) * 40, ev.comboStep === 2 ? 12 : 5, ev.color, [3, 8], { angle: ev.angle, spread: 1.4 });
-        if (ev.comboStep === 2) this.shake(0.14);
+        if (ev.dashStrike) {
+          this.recoil(ev.angle, 0.2, 0.03);
+          this.fx.addRing(ev.x, ev.y, 62, ev.color, 0.24, 1.3);
+          this.sparks(ev.x, ev.y, 22, ev.color, [5, 13], { angle: ev.angle, spread: 0.5 });
+          this.smoke(ev.x, ev.y, 4, [0.6, 2]);
+        } else if (ev.comboStep === 2) this.recoil(ev.angle, 0.16);
         break;
       case 'hit':
       case 'crit': {
@@ -420,12 +451,13 @@ export class Renderer3D implements GameRenderer {
           this.punch = Math.max(this.punch, 0.02);
           this.aberration = Math.max(this.aberration, 0.02);
         }
-        if (numbers) this.text(ev.x, ev.y, crit ? `${Math.round(ev.damage)}!` : `${Math.round(ev.damage)}`, crit ? PALETTE.gold : ev.element ? color : PALETTE.ivory, crit ? 25 : 16, crit, crit ? 0.84 : 0.58);
+        // Numbers leave on the far side of the body, where they do not cover its next move
+        if (numbers) this.text(ev.x + Math.cos(ev.angle) * 24, ev.y + Math.sin(ev.angle) * 14, crit ? `${Math.round(ev.damage)}!` : `${Math.round(ev.damage)}`, crit ? PALETTE.gold : ev.element ? color : PALETTE.ivory, crit ? 25 : 16, crit, crit ? 0.84 : 0.58);
         break;
       }
       case 'parry':
-        this.shake(0.42);
-        this.punch = Math.max(this.punch, 0.05);
+        this.shake(0.2);
+        this.recoil(Math.atan2(ev.y - this.heroAt.y, ev.x - this.heroAt.x), 0.24, 0.03);
         this.focusTimer = Math.max(this.focusTimer, 0.28);
         this.aberration = 0.07;
         this.flash(PALETTE.gold, 0.5);
@@ -473,14 +505,30 @@ export class Renderer3D implements GameRenderer {
         this.punch = Math.max(this.punch, 0.06);
         this.focusTimer = Math.max(this.focusTimer, 0.5);
         this.aberration = 0.1;
-        this.flash(PALETTE.ivory, 0.45);
         this.edge(PALETTE.crimson, 0.7);
+        this.text(ev.x, ev.y, '血月奥义', PALETTE.crimsonBright, 32, true, 1.15, 2.4);
+        // The scythe draws its breath first; its blow arrives with ult_strike
+        if (ev.weaponId === 'scythe') break;
+        this.flash(PALETTE.ivory, 0.45);
         this.glow(ev.x, ev.y, PALETTE.crimsonBright, 90);
         this.fx.addRing(ev.x, ev.y, ev.radius * 1.08, PALETTE.crimson, 0.55, 1.8);
         this.fx.addRing(ev.x, ev.y, ev.radius * 0.85, PALETTE.gold, 0.4);
         this.sparks(ev.x, ev.y, 70, PALETTE.crimsonBright, [6, 18], { size: [0.09, 0.22] });
         this.env.addRipple(wx(ev.x), wz(ev.y), 2);
-        this.text(ev.x, ev.y, '血月奥义', PALETTE.crimsonBright, 32, true, 1.15, 2.4);
+        break;
+      case 'ult_strike':
+        this.ultStrike(ev);
+        break;
+      case 'shield_break':
+        this.shake(0.3);
+        this.recoil(Math.atan2(ev.y - this.heroAt.y, ev.x - this.heroAt.x), 0.18, 0.035);
+        this.aberration = Math.max(this.aberration, 0.05);
+        this.glow(ev.x, ev.y, PALETTE.gold, 60);
+        this.fx.addRing(ev.x, ev.y, 84, PALETTE.gold, 0.34, 1.6);
+        this.fx.addRing(ev.x, ev.y, 52, PALETTE.ivory, 0.2);
+        this.debris(ev.x, ev.y, 26, '#ffe3a6', [4, 11], { lift: 6, size: [0.09, 0.24], life: [0.4, 0.9], y: 0.9 });
+        this.sparks(ev.x, ev.y, 34, PALETTE.gold, [5, 14], { size: [0.08, 0.2] });
+        this.text(ev.x, ev.y, '破盾', PALETTE.gold, 25, true, 0.95, 2.1);
         break;
       case 'lightning_arc':
         this.fx.addBolt(ev.fromX, ev.fromY, 0.7, ev.toX, ev.toY, PALETTE.volt);
@@ -499,7 +547,7 @@ export class Renderer3D implements GameRenderer {
         break;
       case 'revive':
         this.chain.clear();
-    this.hero.revive();
+        this.hero.revive();
         this.shake(0.5);
         this.flash(PALETTE.gold, 0.6);
         this.glow(ev.x, ev.y, PALETTE.gold, 90);
@@ -725,6 +773,11 @@ export class Renderer3D implements GameRenderer {
     this.time += dt;
     const fxDt = paused ? 0 : dt * clamp(s.timeScale, 0.05, 1) * (s.hitstopTimer > 0 ? 0.08 : 1);
 
+    // Behind a full-screen menu the picture settles, then stands still and costs nothing
+    const menu = s.phase === 'paused' || s.phase === 'draft' || s.phase === 'shop';
+    this.covered = menu ? this.covered + dt : 0;
+    if (this.covered > 0.9) return;
+
     const key = `${s.act}-${s.roomInAct}-${s.totalRoomIndex}-${s.arena.id}`;
     if (key !== this.roomKey) this.enterRoom(s, key);
 
@@ -735,7 +788,7 @@ export class Renderer3D implements GameRenderer {
     this.fx.updateHazards(s.hazards, this.time);
     this.fx.updateProjectiles(s.projectiles, this.time, fxDt);
     this.fx.updatePickups(s.pickups, this.time);
-    this.fx.updateSlashes(s.slashArcs, s.projectiles);
+    this.fx.updateSlashes(s.slashArcs, s.projectiles, s.player);
     this.fx.updateBlades(s.orbitBlades, s.player, fxDt);
     this.tier3 = comboTier(s.style.comboCount);
     this.fx.update(fxDt);
@@ -778,7 +831,11 @@ export class Renderer3D implements GameRenderer {
   }
 
   private syncActors(s: RenderSnapshot, dt: number): void {
+    this.heroAt = { x: s.player.x, y: s.player.y };
+    this.hero.element = s.primaryElement && ELEMENT_COLORS[s.primaryElement];
+    this.hero.spin = s.ultimate?.weaponId === 'daggers' ? 3.2 : s.ultimate?.weaponId === 'scythe' ? 1.9 : 0;
     this.hero.update(s.player, this.time, dt, s.phase === 'title');
+    if (s.ultimate) this.ultAura(s, dt);
     this.hero.root.scale.setScalar(1.14);
     const p = s.player;
     const x = wx(p.x);
@@ -834,7 +891,13 @@ export class Renderer3D implements GameRenderer {
 
   /** The dash echo copies the hero's pose and swings whenever it strikes. */
   private syncEcho(s: RenderSnapshot, dt: number): void {
-    const ph = s.phantom;
+    const cut = this.flicker;
+    if (cut) {
+      cut.age += dt;
+      if (cut.age > 0.2) this.flicker = null;
+    }
+    const ph = cut ? { x: cut.x, y: cut.y, angle: cut.angle, swing: Math.max(0.01, 0.2 - cut.age), timeLeft: 0.2 - cut.age * 0.8 } : s.phantom;
+    this.echo.ghost = cut ? PALETTE.crimsonBright : PALETTE.volt;
     this.echo.root.visible = Boolean(ph);
     if (!ph) return;
     const p = s.player;
@@ -844,6 +907,53 @@ export class Renderer3D implements GameRenderer {
     }, this.time, dt, false);
     this.echo.root.scale.setScalar(1.14 * clamp(ph.timeLeft * 5, 0, 1));
     if (Math.random() < dt * 20) this.sparks(ph.x, ph.y, 1, PALETTE.volt, [0.2, 1.2], { lift: 1.5, spread: Math.PI });
+  }
+
+  private ultStrike(ev: Extract<CombatEvent, { type: 'ult_strike' }>): void {
+    const { x, y, angle, radius } = ev;
+    if (ev.weaponId === 'daggers') {
+      this.kick.set(-Math.cos(angle) * 0.05, 0, -Math.sin(angle) * 0.05);
+      this.sparks(x + Math.cos(angle) * radius * 0.8, y + Math.sin(angle) * radius * 0.8, 9, PALETTE.volt, [4, 10], { angle: angle + Math.PI / 2, spread: 0.5 });
+      this.glow(x, y, PALETTE.volt, 24);
+      return;
+    }
+    if (!ev.final) {
+      // A double of the hero stands where the cut lands
+      this.flicker = { x: x - Math.cos(angle) * 34, y: y - Math.sin(angle) * 34, angle, age: 0 };
+      this.recoil(angle, 0.1, 0.015);
+      for (const back of [0, Math.PI]) this.sparks(x, y, 10, PALETTE.crimsonBright, [6, 17], { angle: angle + 0.9 + back, spread: 0.08, size: [0.07, 0.15] });
+      this.glow(x, y, PALETTE.crimsonBright, 36);
+      return;
+    }
+    const heavy = ev.weaponId === 'scythe';
+    this.shake(heavy ? 0.7 : 0.35);
+    this.recoil(angle, heavy ? 0.3 : 0.2, 0.05);
+    this.flash(PALETTE.ivory, 0.45);
+    this.aberration = Math.max(this.aberration, 0.09);
+    this.glow(x, y, PALETTE.crimsonBright, 100);
+    this.fx.addRing(x, y, radius * 1.08, PALETTE.crimson, 0.55, 1.8);
+    this.fx.addRing(x, y, radius * 0.8, PALETTE.gold, 0.4);
+    this.sparks(x, y, 60, PALETTE.crimsonBright, [6, 18], { size: [0.09, 0.22], lift: heavy ? 8 : 2 });
+    this.env.addRipple(wx(x), wz(y), 2);
+    if (!heavy) return;
+    this.debris(x, y, 40, '#6b5a4e', [3, 10], { lift: 8, size: [0.09, 0.28] });
+    this.smoke(x, y, 12, [2, 6]);
+  }
+
+  /** Winds and sparks around the hero while an art is under way. */
+  private ultAura(s: RenderSnapshot, dt: number): void {
+    const { x, y } = s.player;
+    const scythe = s.ultimate!.weaponId === 'scythe';
+    if (s.ultimate!.weaponId === 'katana' || Math.random() > dt * 60) return;
+    const a = this.time * (scythe ? 9 : 16);
+    for (let i = 0; i < 3; i++) {
+      const b = a + (i * Math.PI * 2) / 3;
+      const r = scythe ? 210 : 70;
+      const at: [number, number] = [x + Math.cos(b) * r, y + Math.sin(b) * r];
+      // The scythe drags everything in; the storm throws it round
+      this.sparks(...at, 4, scythe ? PALETTE.crimsonBright : PALETTE.volt, scythe ? [9, 14] : [5, 8], { angle: b + (scythe ? Math.PI - 0.55 : Math.PI / 2), spread: 0.12, lift: 0.4, gravity: 0, life: [0.25, 0.45] });
+      if (scythe) this.debris(...at, 1, '#4a3f3a', [6, 9], { angle: b + Math.PI - 0.5, spread: 0.1, lift: 1 });
+    }
   }
 
   private spawnFx(e: EnemyInstance): void {
@@ -860,10 +970,11 @@ export class Renderer3D implements GameRenderer {
     this.fx.sparks.burst({ x: (Math.random() - 0.5) * HALF_W * 2, y: 0.2 + Math.random() * 2.4, z: (Math.random() - 0.5) * HALF_D * 2, count: 1, color, speed: [0.1, 0.35], size: [0.035, 0.075], life: [1.6, 3.4], lift: 0.45, gravity: -0.12, drag: 0.1, power: 0.9 });
   }
 
-  private readonly project = (x: number, y: number, h: number): Vec2 => {
-    const v = new THREE.Vector3(wx(x), h, wz(y)).project(this.camera);
+  private readonly projector = (camera: THREE.Camera) => (x: number, y: number, h: number): Vec2 => {
+    const v = new THREE.Vector3(wx(x), h, wz(y)).project(camera);
     return { x: (v.x * 0.5 + 0.5) * this.width, y: (0.5 - v.y * 0.5) * this.height };
   };
+  private readonly project = this.projector(this.camera);
 
   /** Smallest distance at which the given box fits the view. */
   private fitDistance(aspect: number): number {
@@ -901,7 +1012,7 @@ export class Renderer3D implements GameRenderer {
       let follow = 0.07;
       if (aspect < 0.85) {
         // Tall phones: frame about 14 units of floor and keep it above the thumb controls
-        dist = 6.9 / (Math.tan((FOV * Math.PI) / 360) * aspect);
+        dist = (s.doorsOpen ? 7.7 : 6.9) / (Math.tan((FOV * Math.PI) / 360) * aspect);
         follow = 1;
       } else if (this.width < 620 || this.height < 430) {
         dist *= 0.74;
@@ -909,7 +1020,9 @@ export class Renderer3D implements GameRenderer {
       }
       const halfView = Math.tan((FOV * Math.PI) / 360) * dist * aspect;
       const limX = Math.max(0, HALF_W + 0.6 - halfView);
-      target.set(follow === 1 ? clamp(hx, -limX, limX) : hx * follow, 0, (aspect < 0.85 ? clamp(hz * 0.5 - 3, -4.5, -1) : follow === 1 ? clamp(hz * 0.6, -2.6, 2.6) : hz * follow) - 0.35);
+      // With the doors open both of them belong in the picture, as long as the hero stays in it too
+      const side = s.doorsOpen && aspect < 0.85 ? clamp(0, hx - halfView + 1.4, hx + halfView - 1.4) : hx;
+      target.set(follow === 1 ? clamp(side, -limX, limX) : hx * follow, 0, (aspect < 0.85 ? clamp(hz * 0.5 - 3, -4.5, -1) : follow === 1 ? clamp(hz * 0.6, -2.6, 2.6) : hz * follow) - 0.35);
       const punch = 1 - this.punch - (s.phase === 'game_over' ? 0.25 : 0);
       if (s.phase === 'game_over') target.set(hx, 0.4, hz);
       offset.set(0, Math.sin(TILT), Math.cos(TILT)).multiplyScalar(dist * punch);
@@ -923,12 +1036,16 @@ export class Renderer3D implements GameRenderer {
     this.punch = Math.max(0, this.punch - dt * 0.28);
     const sh = this.trauma * this.trauma * (this.calmMotion ? 0.15 : 0.42);
     const t = this.time * 31;
+    // Recoil: the picture jumps against the blow and springs back
+    this.kick.multiplyScalar(Math.exp(-dt * 13));
+    this.aimCamera.position.copy(this.camTarget).add(this.camOffset);
+    this.aimCamera.lookAt(this.camTarget);
     this.camera.aspect = aspect;
-    this.camera.position.copy(this.camTarget).add(this.camOffset);
+    this.camera.position.copy(this.aimCamera.position).add(this.kick);
     this.camera.position.x += Math.sin(t * 1.13) * sh;
     this.camera.position.y += Math.sin(t * 0.91 + 2) * sh;
     this.camera.up.set(Math.sin(t * 0.7 + 1) * sh * 0.05, 1, 0);
-    this.camera.lookAt(this.camTarget.x + Math.sin(t * 1.13) * sh * 0.6, this.camTarget.y, this.camTarget.z + Math.sin(t * 0.83) * sh * 0.6);
+    this.camera.lookAt(this.camTarget.x + this.kick.x + Math.sin(t * 1.13) * sh * 0.6, this.camTarget.y, this.camTarget.z + this.kick.z + Math.sin(t * 0.83) * sh * 0.6);
     // Shift the picture so the hero sits in the part of the screen the interface leaves free
     let sx = 0;
     let sy = 0;
@@ -940,10 +1057,39 @@ export class Renderer3D implements GameRenderer {
       this.portraitShift = lerp(this.portraitShift, s.doorsOpen ? 0.07 : -0.03, damp(4, dt));
       sy = this.portraitShift;
     }
-    if (sx || sy) this.camera.setViewOffset(this.width, this.height, sx * this.width, sy * this.height, this.width, this.height);
-    else this.camera.clearViewOffset();
-    this.camera.updateProjectionMatrix();
-    this.camera.updateMatrixWorld();
+    this.aimCamera.aspect = aspect;
+    for (const c of [this.camera, this.aimCamera]) {
+      if (sx || sy) c.setViewOffset(this.width, this.height, sx * this.width, sy * this.height, this.width, this.height);
+      else c.clearViewOffset();
+      c.updateProjectionMatrix();
+      c.updateMatrixWorld();
+    }
+    this.aimShadow(s.phase === 'title' ? HALF_W : Math.tan((FOV * Math.PI) / 360) * this.camOffset.length() * aspect);
+  }
+
+  /**
+   * Points the moon's shadow map at the part of the floor in view. A phone sees half the arena, so its
+   * small map gets more detail; whole-texel steps keep the edges still while it follows the hero.
+   */
+  private aimShadow(halfView: number): void {
+    const cam = this.moon.shadow.camera;
+    // The light crosses the floor diagonally, so width and depth of the view both count
+    const half = Math.min(14, Math.ceil(halfView * 0.74 + 5.9));
+    if (cam.right !== half) {
+      cam.left = -half;
+      cam.right = half;
+      cam.updateProjectionMatrix();
+    }
+    const at = this.moon.target.position.set(half < 14 ? this.camTarget.x : 0, 0, 0);
+    const side = new THREE.Vector3(MOON.z, 0, -MOON.x).normalize();
+    const up = side.clone().cross(MOON);
+    for (const [axis, span] of [[side, half * 2], [up, cam.top - cam.bottom]] as const) {
+      const texel = span / this.moon.shadow.mapSize.x;
+      const d = at.dot(axis);
+      at.addScaledVector(axis, Math.round(d / texel) * texel - d);
+    }
+    this.moon.position.copy(MOON).multiplyScalar(24).add(at);
+    this.moon.target.updateMatrixWorld();
   }
 
   private renderMirror(): void {

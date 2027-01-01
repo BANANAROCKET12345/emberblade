@@ -1,4 +1,4 @@
-import { getWeaponDef } from '../data/weapons';
+import { getDashStrike, getWeaponDef } from '../data/weapons';
 import {
   ArenaLayoutDef,
   CombatEvent,
@@ -20,6 +20,7 @@ import {
   SlashArc,
   StyleRank,
   StyleState,
+  WeaponId,
 } from '../types';
 import { ComputedPlayerStats } from './boonSystem';
 
@@ -30,6 +31,14 @@ export interface PendingAftershock {
   radius: number;
   damage: number;
   stun: number;
+}
+
+/** A Bloodmoon art that plays out over time. */
+export interface UltimateState {
+  timeLeft: number;
+  /** Time until the next blow. */
+  next: number;
+  blows: number;
 }
 
 export interface CombatContext {
@@ -75,6 +84,12 @@ export interface CombatContext {
   /** Slow motion after the last kill of a room. */
   killSlowTimer: number;
   phantom: Phantom | null;
+  ultimate: UltimateState | null;
+  /** Attack was pressed during a dash: it ends in a dash strike. */
+  dashStrikeQueued: boolean;
+  /** Time after a dash in which an attack still becomes a dash strike. */
+  dashStrikeWindow: number;
+  currentSwingDash: boolean;
   orbitAngle: number;
 
   onEnemyDied?: (enemy: EnemyInstance) => void;
@@ -446,6 +461,45 @@ export interface DamageEnemyOptions {
   ultGain?: number;
   /** Pierces a Storm Warden's frontal shield. */
   ignoreGuard?: boolean;
+  /** Heavy enough to knock a light enemy out of its attack. */
+  stagger?: boolean;
+}
+
+/** Light bodies lose their attack to a heavy blow; everyone else has too much poise. */
+const STAGGERS = new Set<EnemyInstance['defId']>(['thrall', 'acolyte', 'bomber']);
+const STAGGER_TIME = 0.34;
+export const EXPOSED_TIME = 2.5;
+const EXPOSED_BONUS = 1.3;
+
+function breakShield(ctx: CombatContext, enemy: EnemyInstance): void {
+  enemy.shield = 0;
+  enemy.exposedTimer = EXPOSED_TIME;
+  if (!enemy.isBoss) {
+    enemy.state = 'stunned';
+    enemy.stateTimer = 0;
+    enemy.stateDuration = 0.6;
+  }
+  triggerHitstop(ctx, 0.09);
+  ctx.events.push({ type: 'shield_break', x: enemy.x, y: enemy.y, color: enemy.accent, isBoss: enemy.isBoss });
+}
+
+/** Shield first, then health. Every source of damage has to go through here. */
+function drainEnemy(ctx: CombatContext, enemy: EnemyInstance, amount: number): void {
+  const absorbed = Math.min(enemy.shield, amount);
+  if (absorbed > 0) {
+    enemy.shield -= absorbed;
+    if (enemy.shield <= 0.01) breakShield(ctx, enemy);
+  }
+  enemy.hp = Math.max(0, enemy.hp - (amount - absorbed));
+}
+
+function tryStagger(enemy: EnemyInstance): void {
+  if (!enemy.alive || enemy.hp <= 0 || enemy.elite || enemy.isBoss || enemy.poiseCooldown || enemy.frozenTimer > 0) return;
+  if (!STAGGERS.has(enemy.defId) || (enemy.state !== 'windup' && enemy.state !== 'attack')) return;
+  enemy.state = 'stunned';
+  enemy.stateTimer = 0;
+  enemy.stateDuration = STAGGER_TIME;
+  enemy.poiseCooldown = 1.5;
 }
 
 /** A Storm Warden's shield covers its front while it is advancing or winding up. */
@@ -489,6 +543,8 @@ export function applyDamageToEnemy(
     dmg *= 1 + ctx.stats.executeBonus;
   }
 
+  if (enemy.exposedTimer) dmg *= EXPOSED_BONUS;
+
   const angle =
     options.angle ?? Math.atan2(enemy.y - ctx.player.y, enemy.x - ctx.player.x);
 
@@ -499,13 +555,8 @@ export function applyDamageToEnemy(
 
   const finalDamage = Math.max(1, Math.round(dmg));
 
-  if (enemy.shield > 0) {
-    const absorb = Math.min(enemy.shield, finalDamage);
-    enemy.shield -= absorb;
-    enemy.hp = Math.max(0, enemy.hp - (finalDamage - absorb));
-  } else {
-    enemy.hp = Math.max(0, enemy.hp - finalDamage);
-  }
+  drainEnemy(ctx, enemy, finalDamage);
+  if (options.stagger || (options.isCrit && options.canTriggerOnHit)) tryStagger(enemy);
 
   enemy.hitFlash = 0.14;
   ctx.telemetry.damageDealt += finalDamage;
@@ -585,6 +636,9 @@ export function applyDamageToEnemy(
           isBleedOrDot: true,
         });
         pushDecal(ctx, 'blood_mark', enemy.x, enemy.y, 26, angle, 0.7);
+        if (ctx.stats.boilingBloodDamage > 0 && enemy.burnStacks > 0) {
+          triggerExplosion(ctx, enemy.x, enemy.y, 112, ctx.stats.boilingBloodDamage * ctx.stats.elementalDamageMult, PALETTE.crimsonBright, undefined, true);
+        }
         if (ctx.stats.critCrimsonLightning > 0) {
           strikeLightningOnEnemy(ctx, enemy, ctx.stats.critCrimsonLightning);
         }
@@ -708,6 +762,17 @@ function handleEnemyDeath(ctx: CombatContext, enemy: EnemyInstance, blow: { elem
   // Frost Shatter on chilled enemy death
   if (ctx.stats.frostShatter && (enemy.chillTimer > 0 || enemy.frozenTimer > 0)) {
     triggerFrostShatter(ctx, enemy.x, enemy.y, enemy.uid);
+  }
+
+  if (ctx.stats.bloodCrystals > 0 && (enemy.chillTimer > 0 || enemy.frozenTimer > 0)) {
+    for (let i = 0; i < ctx.stats.bloodCrystals; i++) {
+      const a = (Math.PI * 2 * i) / ctx.stats.bloodCrystals + 0.4;
+      ctx.projectiles.push({
+        id: ctx.nextEntityId++, owner: 'player', x: enemy.x, y: enemy.y, vx: Math.cos(a) * 360, vy: Math.sin(a) * 360, radius: 7,
+        damage: Math.round(ctx.stats.bloodCrystalDamage * ctx.stats.elementalDamageMult), color: PALETTE.frostBright,
+        parried: false, homing: true, piercing: false, bouncesLeft: 1, age: 0, maxAge: 1.8, element: 'frost', leech: 1,
+      });
+    }
   }
 
   // Chaos Colossal Chain death explosion
@@ -862,6 +927,8 @@ function triggerChainLightning(ctx: CombatContext, origin: EnemyInstance): void 
       canTriggerOnHit: false,
     });
 
+    superconduct(ctx, next);
+
     // Duo Plasma Cataclysm: chain lightning hitting burning enemy triggers plasma shockwave!
     if (ctx.stats.plasmaDetonate && next.burnStacks > 0) {
       triggerExplosion(
@@ -881,6 +948,22 @@ function triggerChainLightning(ctx: CombatContext, origin: EnemyInstance): void 
   }
 }
 
+/** Duo Superconductor: lightning into a chilled body lets the cold out. */
+function superconduct(ctx: CombatContext, enemy: EnemyInstance): void {
+  if (ctx.stats.superconductDamage <= 0 || (enemy.chillTimer <= 0 && enemy.frozenTimer <= 0)) return;
+  const key = `superconduct_${enemy.uid}`;
+  if (ctx.hazardTickCooldowns.has(key)) return;
+  ctx.hazardTickCooldowns.set(key, 1.4);
+  const damage = ctx.stats.superconductDamage * ctx.stats.elementalDamageMult;
+  ctx.events.push({ type: 'frost_shatter', x: enemy.x, y: enemy.y, radius: 105, damage: Math.round(damage) });
+  for (const e of ctx.enemies.slice()) {
+    if (!e.alive || distSq(enemy.x, enemy.y, e.x, e.y) > (105 + e.radius) ** 2) continue;
+    if (!e.isBoss) e.frozenTimer = Math.max(e.frozenTimer, 0.7);
+    else e.chillTimer = Math.max(e.chillTimer, 2);
+    applyDamageToEnemy(ctx, e, damage, { angle: Math.atan2(e.y - enemy.y, e.x - enemy.x), element: 'frost', canTriggerOnHit: false });
+  }
+}
+
 function strikeLightningOnEnemy(ctx: CombatContext, enemy: EnemyInstance, rawDmg: number): void {
   if (!enemy.alive) return;
   const dmg = rawDmg * ctx.stats.elementalDamageMult;
@@ -896,6 +979,7 @@ function strikeLightningOnEnemy(ctx: CombatContext, enemy: EnemyInstance, rawDmg
     element: 'volt',
     canTriggerOnHit: false,
   });
+  superconduct(ctx, enemy);
 }
 
 function strikeLightningAtNearest(
@@ -920,9 +1004,9 @@ function startDash(ctx: CombatContext, input: InputState): void {
   p.attackTimer = 0;
   p.attackBuffer = 0;
   ctx.currentSwingLungeTimer = 0;
-  if (p.burrowState === 'erupting') {
-    p.burrowState = 'none';
-  }
+  ctx.dashStrikeQueued = false;
+  ctx.dashStrikeWindow = 0;
+  p.burrowState = 'none';
 
   let dx = input.moveX;
   let dy = input.moveY;
@@ -1055,10 +1139,21 @@ function finishDashEffects(ctx: CombatContext): void {
   }
 }
 
-function startAttackStep(ctx: CombatContext): void {
+/** The step being swung right now: one of the three combo steps, or the dash strike. */
+function swingStep(ctx: CombatContext): ReturnType<typeof getWeaponDef>['combo'][number] {
+  const id = ctx.player.weaponId;
+  return ctx.currentSwingDash ? getDashStrike(id) : getWeaponDef(id).combo[ctx.currentSwingStep];
+}
+
+function startAttackStep(ctx: CombatContext, dashStrike = false): void {
   const p = ctx.player;
   const weapon = getWeaponDef(p.weaponId);
-  const step = weapon.combo[p.comboIndex];
+  // A dash strike opens the combo, so the second and third blow follow from it
+  if (dashStrike) p.comboIndex = 0;
+  ctx.currentSwingDash = dashStrike;
+  ctx.dashStrikeQueued = false;
+  ctx.dashStrikeWindow = 0;
+  const step = dashStrike ? getDashStrike(p.weaponId) : weapon.combo[p.comboIndex];
   const speed = ctx.stats.attackSpeedMult;
 
   p.attackState = 'windup';
@@ -1135,7 +1230,7 @@ function releaseTechniques(ctx: CombatContext, isFinisher: boolean, stepDamage: 
     ctx.slashArcs.push({
       id: ctx.nextEntityId++, x: ph.x, y: ph.y, angle: ph.angle, arcSpan: 2.2, range: 92,
       color: PALETTE.volt, accent: PALETTE.voltBright, age: 0, duration: 0.2, comboStep: ctx.currentSwingStep,
-      isParryFlash: false, isUltimate: false, weaponId: p.weaponId, element: 'volt',
+      isParryFlash: false, isUltimate: false, weaponId: p.weaponId, element: 'volt', fixed: true,
     });
     const dmg = s.dashPhantomDamage * s.elementalDamageMult * Math.min(1.6, 0.7 + stepDamage / 60);
     for (const e of ctx.enemies.slice()) {
@@ -1165,6 +1260,7 @@ function releaseTechniques(ctx: CombatContext, isFinisher: boolean, stepDamage: 
 
 /** Orbiting blades and the dash echo live between swings. */
 export function updateTechniques(ctx: CombatContext, dt: number): void {
+  updateUltimate(ctx, dt);
   const ph = ctx.phantom;
   if (ph) {
     ph.timeLeft -= dt;
@@ -1197,7 +1293,7 @@ export function updateTechniques(ctx: CombatContext, dt: number): void {
 function performActiveSlash(ctx: CombatContext, dt: number): void {
   const p = ctx.player;
   const weapon = getWeaponDef(p.weaponId);
-  const step = weapon.combo[ctx.currentSwingStep];
+  const step = swingStep(ctx);
   const stats = ctx.stats;
 
   // Apply crisp forward micro-lunge
@@ -1217,8 +1313,10 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
   }
 
   const isFinisher = Boolean(step.isFinisher);
+  // Red Whirl on a weapon whose finisher already spins: wider, and every enemy is cut twice
+  const secondWhirl = isFinisher && stats.finisherWhirl && Boolean(step.is360);
   const effectiveRange =
-    step.range * stats.meleeRangeMult * (isFinisher ? stats.finisherRangeMult : 1);
+    step.range * stats.meleeRangeMult * (isFinisher ? stats.finisherRangeMult : 1) * (secondWhirl ? 1.2 : 1);
   const whole = Boolean(step.is360) || (isFinisher && stats.finisherWhirl);
   const tier = comboTier(ctx.style.comboCount);
   const arcColor = stats.primaryElement ? ELEMENT_META[stats.primaryElement].color : weapon.color;
@@ -1244,6 +1342,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
       weaponId: p.weaponId,
       element: stats.primaryElement,
       tier,
+      dashStrike: ctx.currentSwingDash,
     });
 
     ctx.events.push({
@@ -1254,6 +1353,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
       comboStep: ctx.currentSwingStep,
       weaponId: p.weaponId,
       color: arcColor,
+      ...(ctx.currentSwingDash ? { dashStrike: true } : {}),
     });
     releaseTechniques(ctx, isFinisher, step.damage);
 
@@ -1282,6 +1382,7 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
         parried: false,
         homing: false,
         piercing: stats.finisherWavePierce,
+        wave: true,
         bouncesLeft: 0,
         age: 0,
         maxAge: 0.78,
@@ -1363,14 +1464,18 @@ function performActiveSlash(ctx: CombatContext, dt: number): void {
 
     applyDamageToEnemy(ctx, enemy, dmg, {
       angle: Math.atan2(dy, dx),
-      knockback: step.knockback * (isFinisher ? 1.35 : 1),
+      knockback: step.knockback * (isFinisher ? 1.35 : 1) * stats.knockbackMult,
+      stagger: isFinisher || ctx.currentSwingDash,
       element: stats.primaryElement,
       isCrit,
       canTriggerOnHit: true,
       hitstop: isCrit ? Math.max(step.hitstop, 0.036) : step.hitstop,
       ultGain: isFinisher ? 8 : 4.5,
     });
-    if (isFinisher && stats.finisherWhirl) healPlayer(p, stats.whirlHeal);
+    if (secondWhirl) {
+      applyDamageToEnemy(ctx, enemy, dmg * 0.45, { angle: Math.atan2(dy, dx), element: 'blood', canTriggerOnHit: false });
+    }
+    if (isFinisher && stats.finisherWhirl) healPlayer(p, stats.whirlHeal * (secondWhirl ? 2 : 1));
   }
 
   if (consumedPostDash) ctx.postDashBuffTimer = 0;
@@ -1678,54 +1783,29 @@ function triggerBurrowEruption(ctx: CombatContext, isAftershock = false, customP
   }
 }
 
-function triggerBloodmoonUltimate(ctx: CombatContext): void {
+interface UltimateShape {
+  duration: number;
+  /** Share of the art's damage dealt the moment it starts. */
+  opening: number;
+  first: number;
+  guard: number;
+}
+
+const ULTIMATES: Record<WeaponId, UltimateShape> = {
+  katana: { duration: 0.95, opening: 0.25, first: 0.16, guard: 1.05 },
+  daggers: { duration: 1.9, opening: 0.16, first: 0.13, guard: 0.5 },
+  scythe: { duration: 0.75, opening: 0, first: 0.62, guard: 0.9 },
+};
+const FLASH_CUTS = 6;
+
+/** Turns every enemy shot in reach back on its owners. */
+function deflectAround(ctx: CombatContext, radius: number): void {
   const p = ctx.player;
   const stats = ctx.stats;
-  const weapon = getWeaponDef(p.weaponId);
-
-  p.ultCharge = 0;
-  p.iframeTimer = Math.max(p.iframeTimer, 0.5);
-  if (stats.ultFrenzyDuration > 0) {
-    p.ultActiveTimer = stats.ultFrenzyDuration;
-  }
-  if (stats.ultHeal > 0) {
-    healPlayer(p, stats.ultHeal);
-  }
-
-  triggerHitstop(ctx, 0.065);
-  addStylePoints(ctx.style, ctx.telemetry, 65, true);
-
-  ctx.slashArcs.push({
-    id: ctx.nextEntityId++,
-    x: p.x,
-    y: p.y,
-    angle: p.aimAngle,
-    arcSpan: Math.PI * 2,
-    range: stats.ultRadius,
-    color: PALETTE.crimson,
-    accent: PALETTE.gold,
-    age: 0,
-    duration: 0.36,
-    comboStep: 2,
-    isParryFlash: false,
-    isUltimate: true,
-    weaponId: p.weaponId,
-    element: 'blood',
-  });
-
-  ctx.events.push({
-    type: 'ultimate',
-    x: p.x,
-    y: p.y,
-    radius: stats.ultRadius,
-    weaponId: p.weaponId,
-  });
-
-  // Deflect all enemy projectiles within ultimate radius!
   let ultParried = 0;
   for (const proj of ctx.projectiles) {
     if (proj.owner !== 'enemy') continue;
-    if (distSq(p.x, p.y, proj.x, proj.y) <= (stats.ultRadius + proj.radius) ** 2) {
+    if (distSq(p.x, p.y, proj.x, proj.y) <= (radius + proj.radius) ** 2) {
       const target = findNearestEnemy(ctx.enemies, proj.x, proj.y, 700);
       const a = target ? Math.atan2(target.y - proj.y, target.x - proj.x) : Math.atan2(proj.y - p.y, proj.x - p.x);
       const sp = Math.max(520, Math.hypot(proj.vx, proj.vy) * 2.2);
@@ -1751,23 +1831,141 @@ function triggerBloodmoonUltimate(ctx: CombatContext): void {
       damage: 45,
     });
   }
+}
 
-  // Massive AoE guaranteed crit damage to all enemies in radius
-  const ultTargets = ctx.enemies.slice();
-  for (const enemy of ultTargets) {
-    if (!enemy.alive) continue;
-    const dx = enemy.x - p.x;
-    const dy = enemy.y - p.y;
-    if (Math.hypot(dx, dy) <= stats.ultRadius + enemy.radius) {
-      applyDamageToEnemy(ctx, enemy, stats.ultDamage, {
-        angle: Math.atan2(dy, dx),
-        knockback: 380,
-        element: stats.primaryElement ?? 'blood',
-        isCrit: true,
-        canTriggerOnHit: true,
-        ignoreGuard: true,
-      });
+function ultArc(ctx: CombatContext, x: number, y: number, range: number, angle: number, arcSpan: number, duration: number, comboStep = 2): void {
+  ctx.slashArcs.push({
+    id: ctx.nextEntityId++, x, y, angle, arcSpan, range, color: PALETTE.crimson, accent: PALETTE.gold, age: 0, duration, comboStep,
+    isParryFlash: false, isUltimate: true, weaponId: ctx.player.weaponId, element: 'blood', fixed: true,
+  });
+}
+
+function ultHit(ctx: CombatContext, x: number, y: number, radius: number, share: number, extra: DamageEnemyOptions = {}): void {
+  for (const enemy of ctx.enemies.slice()) {
+    if (!enemy.alive || distSq(x, y, enemy.x, enemy.y) > (radius + enemy.radius) ** 2) continue;
+    applyDamageToEnemy(ctx, enemy, ctx.stats.ultDamage * share, {
+      angle: Math.atan2(enemy.y - y, enemy.x - x),
+      element: ctx.stats.primaryElement ?? 'blood',
+      isCrit: true,
+      canTriggerOnHit: true,
+      ignoreGuard: true,
+      ...extra,
+    });
+  }
+}
+
+/** Carries a Bloodmoon art through to its last blow. */
+function updateUltimate(ctx: CombatContext, dt: number): void {
+  const u = ctx.ultimate;
+  if (!u) return;
+  const p = ctx.player;
+  const radius = ctx.stats.ultRadius;
+  if (!p.alive) {
+    ctx.ultimate = null;
+    return;
+  }
+  u.timeLeft -= dt;
+  u.next -= dt;
+  const strike = (x: number, y: number, angle: number, r: number, final: boolean): void => {
+    ctx.events.push({ type: 'ult_strike', x, y, angle, radius: r, weaponId: p.weaponId, final });
+  };
+
+  if (p.weaponId === 'scythe') {
+    // The whirl drags everything in until the blade falls
+    if (u.blows === 0) {
+      for (const e of ctx.enemies) {
+        const d = Math.hypot(p.x - e.x, p.y - e.y);
+        if (!e.alive || e.isBoss || d > radius * 1.5 || d < 58) continue;
+        const pull = Math.min(d - 56, 620 * dt);
+        const to = resolveArenaPosition(e.x + ((p.x - e.x) / d) * pull, e.y + ((p.y - e.y) / d) * pull, e.radius, ctx.arena);
+        e.x = to.x;
+        e.y = to.y;
+      }
+      if (u.next <= 0) {
+        u.blows = 1;
+        deflectAround(ctx, radius);
+        ultArc(ctx, p.x, p.y, radius, p.aimAngle, Math.PI * 2, 0.42);
+        strike(p.x, p.y, p.aimAngle, radius, true);
+        triggerHitstop(ctx, 0.1);
+        for (const e of ctx.enemies) {
+          if (!e.alive || e.isBoss || distSq(p.x, p.y, e.x, e.y) > (radius + e.radius) ** 2) continue;
+          e.state = 'stunned';
+          e.stateTimer = 0;
+          e.stateDuration = 0.9;
+        }
+        ultHit(ctx, p.x, p.y, radius, 1.25, { knockback: 420 });
+        pushDecal(ctx, 'crater', p.x, p.y, radius * 0.5, p.aimAngle, 0.8);
+      }
     }
+  } else if (u.next <= 0 && p.weaponId === 'daggers') {
+    u.next += 0.15;
+    u.blows += 1;
+    const r = radius * 0.72;
+    deflectAround(ctx, r);
+    ctx.slashArcs.push({
+      id: ctx.nextEntityId++, x: p.x, y: p.y, angle: u.blows * 2.3, arcSpan: 3.6, range: r, color: PALETTE.volt, accent: PALETTE.voltBright,
+      age: 0, duration: 0.2, comboStep: u.blows % 2, isParryFlash: false, isUltimate: true, weaponId: 'daggers', element: 'volt',
+    });
+    strike(p.x, p.y, u.blows * 2.3, r, false);
+    // Only every third cut sets off on-hit boons, or one art would fire them a dozen times a second
+    ultHit(ctx, p.x, p.y, r, 0.085, { knockback: 40, canTriggerOnHit: u.blows % 3 === 0 });
+    if (u.blows % 3 === 0) strikeLightningAtNearest(ctx, p.x, p.y, 26, radius * 1.4);
+  } else if (u.next <= 0 && p.weaponId === 'katana' && u.blows <= FLASH_CUTS) {
+    u.blows += 1;
+    if (u.blows <= FLASH_CUTS) {
+      u.next += 0.1;
+      const near = ctx.enemies.filter((e) => e.alive && distSq(p.x, p.y, e.x, e.y) < (radius * 1.25) ** 2);
+      const mark = near[u.blows % Math.max(1, near.length)];
+      const angle = p.aimAngle + u.blows * 2.1;
+      const x = mark?.x ?? p.x + Math.cos(angle) * radius * 0.45;
+      const y = mark?.y ?? p.y + Math.sin(angle) * radius * 0.45;
+      ultArc(ctx, x - Math.cos(angle) * 40, y - Math.sin(angle) * 40, 120, angle, 1.5, 0.24, u.blows % 2);
+      strike(x, y, angle, 92, false);
+      ultHit(ctx, x, y, 78, 0.1, { angle, knockback: 30, canTriggerOnHit: u.blows % 2 === 0 });
+    } else {
+      ultArc(ctx, p.x, p.y, radius, p.aimAngle, Math.PI * 2, 0.4);
+      strike(p.x, p.y, p.aimAngle, radius, true);
+      triggerHitstop(ctx, 0.07);
+      ultHit(ctx, p.x, p.y, radius, 0.4, { knockback: 380 });
+    }
+  }
+  if (u.timeLeft <= 0) ctx.ultimate = null;
+}
+
+function triggerBloodmoonUltimate(ctx: CombatContext): void {
+  const p = ctx.player;
+  const stats = ctx.stats;
+  const weapon = getWeaponDef(p.weaponId);
+
+  p.ultCharge = 0;
+  p.iframeTimer = Math.max(p.iframeTimer, 0.5);
+  if (stats.ultFrenzyDuration > 0) {
+    p.ultActiveTimer = stats.ultFrenzyDuration;
+  }
+  if (stats.ultHeal > 0) {
+    healPlayer(p, stats.ultHeal);
+  }
+
+  triggerHitstop(ctx, 0.065);
+  addStylePoints(ctx.style, ctx.telemetry, 65, true);
+
+  ctx.events.push({
+    type: 'ultimate',
+    x: p.x,
+    y: p.y,
+    radius: stats.ultRadius,
+    weaponId: p.weaponId,
+  });
+
+  deflectAround(ctx, stats.ultRadius);
+
+  // Each weapon performs its own art; the opening cut lands at once
+  const shape = ULTIMATES[p.weaponId];
+  ctx.ultimate = { timeLeft: shape.duration, next: shape.first, blows: 0 };
+  p.iframeTimer = Math.max(p.iframeTimer, shape.guard);
+  if (shape.opening > 0) {
+    ultArc(ctx, p.x, p.y, stats.ultRadius, p.aimAngle, Math.PI * 2, 0.36);
+    ultHit(ctx, p.x, p.y, stats.ultRadius, shape.opening, { knockback: 200 });
   }
 
   // Ember Inferno Nova: 8 homing fireballs
@@ -1870,12 +2068,15 @@ export function updatePlayerCombat(
     p.burrowCooldown = Math.max(0, p.burrowCooldown - rawDt);
   }
 
-  // Attack buffer (130ms)
+  // Attack buffer (130ms). During a dash the press is latched instead, so it can never run out
   if (input.attackJustPressed) {
     p.attackBuffer = 0.13;
+    if (p.dashTimer > 0) ctx.dashStrikeQueued = true;
   } else if (p.attackBuffer > 0) {
     p.attackBuffer = Math.max(0, p.attackBuffer - rawDt);
   }
+
+  if (ctx.dashStrikeWindow > 0) ctx.dashStrikeWindow = Math.max(0, ctx.dashStrikeWindow - pDt);
 
   // Combo reset timer
   if (p.attackState === 'idle' && p.comboResetTimer > 0) {
@@ -1896,7 +2097,7 @@ export function updatePlayerCombat(
   }
 
   // 1. Bloodmoon Ultimate (Q)
-  if (input.ultJustPressed && p.ultCharge >= p.maxUltCharge && p.burrowState === 'none') {
+  if (input.ultJustPressed && p.ultCharge >= p.maxUltCharge && p.burrowState === 'none' && !ctx.ultimate) {
     triggerBloodmoonUltimate(ctx);
   }
 
@@ -1921,6 +2122,15 @@ export function updatePlayerCombat(
         p.burrowTimer = 0;
         ctx.burrowDecalTimer = 0;
       }
+      return;
+    }
+
+    if (input.dashJustPressed && p.dashCharges > 0) {
+      // Dashing out skips the eruption but still costs the burrow
+      p.burrowCooldown = stats.burrowCooldown;
+      p.burrowCooldownMax = stats.burrowCooldown;
+      p.burrowTimer = 0;
+      startDash(ctx, input);
       return;
     }
 
@@ -1964,12 +2174,7 @@ export function updatePlayerCombat(
     if (p.burrowState === 'erupting') {
       p.vx *= 0.7;
       p.vy *= 0.7;
-      if (input.dashJustPressed && p.dashCharges > 0) {
-        p.burrowState = 'none';
-        startDash(ctx, input);
-        return;
-      }
-      if (p.burrowTimer >= 0.14) {
+      if (p.burrowTimer >= (p.attackBuffer > 0 || input.attackHeld ? 0.07 : 0.14)) {
         p.burrowState = 'none';
         p.burrowTimer = 0;
       }
@@ -2020,9 +2225,13 @@ export function updatePlayerCombat(
       }
     }
 
-    if (p.dashTimer <= 0) {
+    // The strike comes out once the dash has covered a little over half its distance
+    const strike = ctx.dashStrikeQueued && p.dashTimer <= stats.dashDuration * 0.45;
+    if (p.dashTimer <= 0 || strike) {
       p.dashTimer = 0;
       finishDashEffects(ctx);
+      if (strike) startAttackStep(ctx, true);
+      else ctx.dashStrikeWindow = 0.11;
     }
     return;
   }
@@ -2043,8 +2252,9 @@ export function updatePlayerCombat(
         ? 0.65
         : 1.0;
 
-  p.vx = moveX * stats.moveSpeed * moveFactor;
-  p.vy = moveY * stats.moveSpeed * moveFactor;
+  const storm = ctx.ultimate && p.weaponId === 'daggers' ? 1.5 : 1;
+  p.vx = moveX * stats.moveSpeed * moveFactor * storm;
+  p.vy = moveY * stats.moveSpeed * moveFactor * storm;
 
   if (Math.abs(p.vx) > 0.01 || Math.abs(p.vy) > 0.01) {
     const pos = resolveArenaPosition(
@@ -2062,11 +2272,11 @@ export function updatePlayerCombat(
   const speed = stats.attackSpeedMult;
   if (p.attackState === 'idle') {
     if (p.attackBuffer > 0 || input.attackHeld) {
-      startAttackStep(ctx);
+      startAttackStep(ctx, p.attackBuffer > 0 && ctx.dashStrikeWindow > 0);
     }
   } else {
     p.attackTimer += pDt;
-    const step = weapon.combo[ctx.currentSwingStep];
+    const step = swingStep(ctx);
 
     if (p.attackState === 'windup') {
       if (p.attackTimer >= p.attackDuration * 0.35) {
@@ -2233,6 +2443,7 @@ export function updateProjectiles(ctx: CombatContext, dt: number): void {
             element: proj.element,
             isCrit: proj.parried,
             canTriggerOnHit: !proj.piercing,
+            stagger: proj.parried,
             hitstop: proj.parried ? 0.032 : 0.014,
             ultGain: proj.parried ? 5 : 2,
           });
@@ -2398,6 +2609,8 @@ export function updateStatusEffects(ctx: CombatContext, dt: number): void {
     if (enemy.frozenTimer > 0) enemy.frozenTimer = Math.max(0, enemy.frozenTimer - dt);
 
     // Decay knockback smoothly
+    if (enemy.poiseCooldown) enemy.poiseCooldown = Math.max(0, enemy.poiseCooldown - dt);
+    if (enemy.exposedTimer) enemy.exposedTimer = Math.max(0, enemy.exposedTimer - dt);
     if (enemy.slamCooldown) enemy.slamCooldown = Math.max(0, enemy.slamCooldown - dt);
     if (Math.abs(enemy.hitKnockback.x) > 1 || Math.abs(enemy.hitKnockback.y) > 1) {
       const next = resolveArenaPosition(
@@ -2434,7 +2647,7 @@ export function updateStatusEffects(ctx: CombatContext, dt: number): void {
     if (enemy.burnStacks > 0) {
       enemy.burnTimer -= dt;
       const tickDmg = ctx.stats.burnDps * (1 + (enemy.burnStacks - 1) * 0.3) * ctx.stats.elementalDamageMult * dt;
-      enemy.hp = Math.max(0, enemy.hp - tickDmg);
+      drainEnemy(ctx, enemy, tickDmg);
       ctx.telemetry.damageDealt += tickDmg;
       if (enemy.hp <= 0 && enemy.alive) {
         handleEnemyDeath(ctx, enemy, { element: 'ember' });

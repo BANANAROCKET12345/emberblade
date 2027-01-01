@@ -393,6 +393,7 @@ export class Environment {
         g.rotateY(ry);
         g.translate(dx, y, dz);
         parts.push(g.index ? g.toNonIndexed() : g);
+        if (g.index) g.dispose();
       };
       const wide = w / d > 1.6;
       const h = p.kind === 'brazier_pedestal' ? 0.85 : wide ? 1.15 : 1.7;
@@ -410,6 +411,13 @@ export class Environment {
         const a = rnd() * Math.PI * 2;
         put(new THREE.DodecahedronGeometry(0.07 + rnd() * 0.1), 0.05, rnd() * 6, Math.cos(a) * w * 0.68, Math.sin(a) * d * 0.68);
       }
+      // Part of the pillar itself, so the statue fades together with what carries it
+      if (p.kind === 'statue') {
+        put(new THREE.CylinderGeometry(0.06, 0.34, 1.0, 10), h + 0.5);
+        put(new THREE.SphereGeometry(0.17, 12, 8), h + 1.08);
+        for (const s of [1, -1]) put(new THREE.ConeGeometry(0.12, 0.9, 4).scale(1, 1, 0.4).rotateZ(-0.5 * s), h + 0.85, 0, 0.3 * s, -0.08);
+        put(new THREE.BoxGeometry(0.05, 0.9, 0.05), h + 0.55, 0, 0, 0.3);
+      }
       const geo = mergePlain(parts);
       const mat = new THREE.MeshStandardMaterial({ color: this.look.wall });
       const { uFade } = this.patchTriplanar(mat);
@@ -419,15 +427,6 @@ export class Environment {
       mesh.userData.uFade = uFade;
       this.roomGroup.add(mesh);
       this.pillars.push({ mesh, mat, def: p, fade: 1 });
-
-      if (p.kind === 'statue') {
-        const b = new PartBuilder();
-        const st: Surface = { color: '#5b5550', rough: 0.7 };
-        b.add(cone(0.34, 1.0, 8), st, [x, h + 0.5, z]).add(ball(0.17), st, [x, h + 1.08, z]);
-        for (const s of [1, -1]) b.add(cone(0.12, 0.9, 4), st, [x + 0.3 * s, h + 0.85, z - 0.08], [0, 0, -0.5 * s], [1, 1, 0.4]);
-        b.add(box(0.05, 0.9, 0.05), st, [x, h + 0.55, z + 0.3]);
-        this.addProp(b.build()).userData.pillar = i;
-      }
     });
   }
 
@@ -570,11 +569,15 @@ export class Environment {
     const actors = [s.player, ...s.enemies];
     for (const p of this.pillars) {
       const d = p.def;
-      const hides = actors.some((a) => a.x > d.x - 12 && a.x < d.x + d.width + 12 && a.y < d.y + 4 && a.y > d.y - 44);
-      p.fade = lerp(p.fade, hides ? 0.42 : 1, damp(12, dt));
+      // A statue on top hides more of the floor behind it
+      const reach = d.kind === 'statue' ? 92 : 50;
+      const hides = actors.some((a) => a.x > d.x - 12 && a.x < d.x + d.width + 12 && a.y < d.y + 4 && a.y > d.y - reach);
+      p.fade = lerp(p.fade, hides ? 0.34 : 1, damp(12, dt));
       const solid = p.fade > 0.98;
       if (p.mat.transparent === solid) {
         p.mat.transparent = !solid;
+        // A faded pillar must not punch holes into the glow behind it
+        p.mat.depthWrite = solid;
         p.mat.needsUpdate = true;
       }
       p.mesh.userData.uFade.value = solid ? 1 : p.fade;

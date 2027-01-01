@@ -127,6 +127,7 @@
   .goal-line { display: inline-flex; align-items: center; gap: 7px; font: 900 1.2rem/1.2 var(--font-display); color: var(--ivory); }
   .goal-line i { display: inline-flex; color: var(--gilt-bright); }
   .goal-line.urgent { color: var(--crimson-bright); }
+  #hud-wave-badge > span { white-space: nowrap; }
   .goal-timer { width: 210px; height: 5px; background: rgba(10, 7, 7, 0.85); }
   .goal-timer[hidden] { display: none; }
   .goal-timer span { display: block; height: 100%; background: var(--gilt-bright); transform-origin: left; }
@@ -172,7 +173,8 @@
   .skill-pip { width: 8px; height: 8px; transform: rotate(45deg); background: #3a2a25; border: 1px solid #0d0808; }
   .skill-pip.ready { background: var(--gilt-bright); }
 
-  .hud-banner { max-width: min(860px, 92vw); overflow: visible; text-align: center; white-space: normal; text-wrap: balance; background: none; border: 0; box-shadow: none; padding: 0; border-radius: 0; }
+  .hud-banner { max-width: min(860px, 92vw); overflow: visible; text-align: center; white-space: normal; text-wrap: balance; word-break: keep-all; overflow-wrap: anywhere; background: none; border: 0; box-shadow: none; padding: 0; border-radius: 0; }
+  .behind-menu :is(.hud-banner, .combo, .door-prompt, .hud-onboarding) { visibility: hidden; }
   .hud-banner-text { font: 900 clamp(1.25rem, 2.3vw, 1.85rem)/1.35 var(--font-display); letter-spacing: 0.08em; color: #fff3df; text-shadow: 0 2px 0 #2a0d0a, 0 0 18px var(--banner-accent, var(--crimson)), 0 0 4px #000; }
   .boss-hud { background: none; border: 0; box-shadow: none; padding: 0; }
   .boss-name { font: 900 1.5rem/1.2 var(--font-display); letter-spacing: 0.14em; color: var(--gilt-bright); text-shadow: 0 2px 0 #2a0d0a, 0 0 10px #000; }
@@ -187,6 +189,7 @@
   .door-choice-btn:hover { background: color-mix(in srgb, var(--door-accent) 16%, #120d0d); transform: none; }
   .door-icon { font-size: 1.9rem; color: var(--door-accent); display: inline-flex; background: none; border: 0; }
   .door-label { font: 900 1.12rem/1.3 var(--font-display); letter-spacing: 0.06em; }
+  .door-sub, .door-label { white-space: normal; overflow: visible; text-wrap: balance; }
   .door-sub { font-size: 0.84rem; }
   .door-synergy-badge { font-size: 0.8rem; }
   .onboarding-step { font-size: 0.88rem; }
@@ -257,6 +260,8 @@
 
   .pause-summary, .pause-live-stats, .telemetry-grid { background: none; border: 0; gap: 0 22px; }
   .pause-summary > div, .live-stat-cell, .telemetry-card { background: none; border: 0; border-bottom: 1px solid rgba(216, 172, 92, 0.2); border-radius: 0; font-size: 0.88rem; padding: 9px 2px; }
+  .pause-summary strong span { white-space: nowrap; }
+  .pause-summary strong span + span { margin-left: 8px; }
   .pause-summary strong, .live-stat-val, .telemetry-val { font: 900 1.12rem/1.3 var(--font-num); }
   .live-stat-label, .telemetry-label { font-size: 0.86rem; }
   .pause-build-item { background: none; border: 0; border-bottom: 1px solid rgba(216, 172, 92, 0.16); border-radius: 0; padding: 10px 2px; }
@@ -302,7 +307,7 @@
   .weapon-glyph { font-size: 1.6rem; color: var(--weapon-color); display: inline-flex; }
   .weapon-name-zh { font: 900 1.22rem/1.3 var(--font-display); letter-spacing: 0.08em; }
   .weapon-playstyle { font-size: 0.86rem; background: none; border: 0; }
-  .weapon-desc { font-size: 0.92rem; line-height: 1.55; }
+  .weapon-desc { font-size: 0.92rem; line-height: 1.55; text-wrap: pretty; }
   .weapon-stat-item, .weapon-ult-line { font-size: 0.86rem; }
   .record-label { font-size: 0.82rem; }
   .record-val { font: 900 1.1rem/1.3 var(--font-num); color: var(--ivory); }
@@ -315,27 +320,30 @@
   .touch-btn-attack > [data-icon] { font-size: 2rem; }
   .touch-btn-main { font: 900 0.86rem/1.2 var(--font-display); }
   .touch-btn-sub { font-size: 0.75rem; }
-  .touch-btn-attack .touch-btn-sub, .touch-btn-burrow .touch-btn-sub, .touch-btn-ult .touch-btn-sub { display: none; }
+  /* One line under the icon: the name when the skill is ready, the readout while it is not */
+  .touch-btn-sub { font: 900 0.84rem/1.2 var(--font-num); }
+  .touch-btn-attack .touch-btn-sub, .touch-btn-burrow:not(.cooldown, .burrowing) .touch-btn-sub, .touch-btn-ult.ready .touch-btn-sub { display: none; }
+  .touch-btn-burrow:is(.cooldown, .burrowing) .touch-btn-main, .touch-btn-ult:not(.ready) .touch-btn-main { display: none; }
   :root[data-touch='true'] .skills { display: none; }
 }
 
 @layer skin {
   /* Phones, upright */
   @media (max-width: 860px) and (orientation: portrait) {
-    .vitals { left: 14px; top: max(12px, env(safe-area-inset-top)); width: 46vw; }
+    .vitals { left: 14px; top: max(12px, env(safe-area-inset-top)); width: 42vw; }
     .vit-track { height: 20px; }
     .vit-row { gap: 2px 10px; margin-left: 8px; }
-    .goal { left: auto; right: 66px; margin: 0; width: auto; max-width: 38vw; align-items: flex-end; text-align: right; top: max(12px, env(safe-area-inset-top)); }
+    .goal { left: auto; right: 66px; margin: 0; width: auto; max-width: calc(58vw - 88px); align-items: flex-end; text-align: right; top: max(12px, env(safe-area-inset-top)); }
     .goal-room { font-size: 0.82rem; letter-spacing: 0.06em; }
-    .goal-line { font-size: 0.98rem; white-space: nowrap; }
+    .goal-line { font-size: 0.98rem; align-items: flex-start; }
+    #hud-wave-badge { display: flex; flex-direction: column; align-items: flex-end; }
+    .goal-dot { display: none; }
     .goal-timer { width: 100%; }
     .hud-pause { right: 12px; top: max(10px, env(safe-area-inset-top)); width: 44px; height: 44px; }
-    .hud-build-bar { right: 14px; top: calc(max(12px, env(safe-area-inset-top)) + 56px); max-width: 60vw; }
+    .hud-build-bar { right: 14px; top: calc(max(12px, env(safe-area-inset-top)) + 64px); max-width: 60vw; min-height: 44px; min-width: 44px; align-items: center; }
     .build-badge { width: 32px; height: 32px; font-size: 0.95rem; }
-    .combo { right: 16px; top: 19%; }
-    /* Leave room for the first-room checklist and the boss banner, which end 192px down */
-    .combat-hud:has(#hud-onboarding:not([hidden])) .combo,
-    .combat-hud:has(#boss-hud:not([hidden])) .combo { top: calc(204px + env(safe-area-inset-top, 0px)); }
+    /* Below the banner, the first-room checklist and the boss bar, which end 192px down */
+    .combo { right: 16px; top: calc(204px + env(safe-area-inset-top, 0px)); }
     .combo-num { font-size: 2.6rem; }
     .combo.tier-2 .combo-num { font-size: 3rem; }
     .combo.tier-3 .combo-num { font-size: 3.4rem; }
@@ -352,6 +360,7 @@
     .tarot-hints { align-items: flex-start; margin: 0; }
     .tarot-hint { font-size: 0.84rem; }
     .draft-footer { margin-top: 0; }
+    .shop-header { flex-wrap: nowrap; flex-direction: row; align-items: flex-start; }
     .shop-panel, .pause-panel, .end-panel, .game-dialog .dialog-shell { border-width: 7px; border-image-width: 28px; }
     .title-heading .title-zh { font-size: 1.55em; }
     .weapon-stat-item { white-space: nowrap; font-size: 0.8rem; }
@@ -376,8 +385,8 @@
     .goal { top: 8px; width: 240px; }
     .goal-room { font-size: 0.78rem; }
     .goal-line { font-size: 1rem; }
-    .hud-pause { top: 8px; width: 42px; height: 42px; }
-    .hud-build-bar { right: 66px; top: 12px; max-width: 28vw; }
+    .hud-pause { top: 8px; width: 44px; height: 44px; }
+    .hud-build-bar { right: 66px; top: 8px; max-width: 28vw; min-height: 44px; min-width: 44px; align-items: center; }
     .build-badge { width: 32px; height: 32px; font-size: 0.95rem; }
     .combo { top: 62px; right: 18px; }
     .combo-num, .combo.tier-2 .combo-num, .combo.tier-3 .combo-num { font-size: 2.2rem; }
@@ -397,7 +406,9 @@
     .tarot-hint { font-size: 0.78rem; }
     .tarot-key { display: none; }
     .draft-footer { margin: 0; }
-    .btn { min-height: 40px; }
+    .btn { min-height: 44px; }
+    .weapon-card { min-height: 44px; }
+    .live-stat-val { white-space: nowrap; font-size: 0.98rem; letter-spacing: 0; }
     .shop-panel, .pause-panel, .end-panel, .game-dialog .dialog-shell { border-width: 6px; border-image-width: 26px; }
     .pause-panel .btn { padding: 0 10px; letter-spacing: 0; white-space: nowrap; font-size: 0.92rem; }
     .weapon-card-head .weapon-glyph { font-size: 1.2rem; }
@@ -414,5 +425,16 @@
   }
   @media (max-height: 520px) and (orientation: landscape) {
     .hud-onboarding { inset: 62px auto auto max(12px, env(safe-area-inset-left)); translate: none; transform: none; margin: 0; }
+  }
+}
+
+@layer skin {
+  /* Small laptops: the title buttons and the key list each keep to one line */
+  @media (min-width: 901px) and (max-width: 1240px) {
+    #overlay-title .title-cta-row { gap: 8px; }
+    #overlay-title .title-cta-row .btn { padding-inline: 14px; }
+  }
+  @media (min-width: 901px) {
+    .title-controls-strip { flex-wrap: nowrap; width: max-content; justify-content: flex-start; gap: 14px; }
   }
 }

@@ -418,12 +418,13 @@ class Drape {
 
 const UP = new THREE.Vector3(0, 1, 0);
 const SIDE = new THREE.Vector3(0, 0, 1);
+const INFUSE = new THREE.Color();
 const NECK = new THREE.Vector3();
 
-interface Portrait { clip: string; at: number; /** Rolls the weapon in the fist so its blade faces the lens. */ roll?: number }
+interface Portrait { clip: string; at: number; /** Rolls the weapon in the fist so its blade faces the lens. */ roll?: number; /** Which way the hero stands; a quarter turn faces the lens. */ yaw?: number }
 /** Title stances: one frame of a clip, worn over the breathing idle. */
 export const PORTRAITS: Record<WeaponId, Portrait> = {
-  katana: { clip: 'Idle_Shield', at: 0.2 },
+  katana: { clip: 'Idle_Shield', at: 0.2, yaw: 1.4 },
   daggers: { clip: 'Attack_C', at: 0.3 },
   scythe: { clip: 'Attack_Heavy', at: 0.2, roll: -1.79 },
 };
@@ -459,10 +460,16 @@ export class HeroModel {
   private whirl = 0;
   private roll = 0;
   private readonly cloth: THREE.Material;
+  /** Colour the weapon burns in; null keeps its own. */
+  element: string | null = null;
+  /** Turns per second of the body while a Bloodmoon art spins it. */
+  spin = 0;
+  /** Colour of a see-through double. */
+  ghost: string = PALETTE.volt;
 
   /** `echo` builds the see-through double left behind by a dash. */
   constructor(private readonly echo = false) {
-    const { material, uniforms } = createActorMaterial(echo ? PALETTE.volt : '#8fa3b8');
+    const { material, uniforms } = createActorMaterial(echo ? PALETTE.volt : '#98b0ca');
     this.material = material;
     this.uniforms = uniforms;
     this.cloth = createActorMaterial('#8fa3b8', { cloth: true, uniforms }).material;
@@ -602,7 +609,8 @@ export class HeroModel {
     a.settle(dt);
 
     // An interrupted whirl turns back by the short way
-    this.whirl = spinning ? swing('active', t).reach * Math.PI * 2 : lerp(wrapAngle(this.whirl), 0, damp(16, dt));
+    if (this.spin) this.whirl += this.spin * Math.PI * 2 * dt;
+    else this.whirl = spinning ? swing('active', t).reach * Math.PI * 2 : lerp(wrapAngle(this.whirl), 0, damp(16, dt));
     const tilt = this.dash * (a.has('dash') ? -0.16 : -0.6) + (a.has('run') ? 0 : -0.14 * g.blend) + (a.has('death') || p.alive ? 0 : 1.45);
     this.balance.update(still ? 0 : p.vx, still ? 0 : p.vy, this.yaw, dt, tilt, dashing ? 24 : 13);
     a.root.rotation.set(this.balance.bank, this.whirl, this.balance.lean);
@@ -621,7 +629,7 @@ export class HeroModel {
     this.root.position.set(wx(p.x), 0, wz(p.y));
     // The body leads with the aim while attacking and with movement otherwise
     const attacking = p.attackState !== 'idle';
-    const target = title ? 1.2 : dashing ? Math.atan2(p.dashDirY, p.dashDirX) : p.aimAngle;
+    const target = title ? (PORTRAITS[p.weaponId].yaw ?? 1.2) : dashing ? Math.atan2(p.dashDirY, p.dashDirX) : p.aimAngle;
     const before = this.yaw;
     this.yaw = lerpAngle(this.yaw, target, damp(attacking ? 28 : 16, dt));
     this.flourish = title ? Math.max(0, this.flourish - dt * 1.35) : 0;
@@ -647,11 +655,19 @@ export class HeroModel {
     for (const d of this.drapes) d.update(time, dt, this.capeLift + breeze, dt > 0 ? clamp(turned / dt, -14, 14) : 0);
 
     this.uniforms.uFlash.value = clamp(p.hitFlash / 0.22, 0, 1) * 0.75;
+    const infuse = this.uniforms.uInfuse.value;
+    if (this.element) {
+      INFUSE.set(this.element);
+      // Jumps to the first colour, then glides between elements
+      const k = infuse.w < 0.01 ? 1 : damp(6, dt);
+      infuse.set(lerp(infuse.x, INFUSE.r, k), lerp(infuse.y, INFUSE.g, k), lerp(infuse.z, INFUSE.b, k), infuse.w);
+    }
+    infuse.w = lerp(infuse.w, this.element ? 0.92 : 0, damp(6, dt));
     this.uniforms.uGlow.value = p.guaranteedCritTimer > 0 ? 2.1 + Math.sin(time * 14) * 0.6 : 1 + spin * 1.6;
     if (this.echo) {
       this.uniforms.uDissolve.value = 0.42 + Math.sin(time * 23) * 0.03;
       this.uniforms.uGlow.value = 2.6;
-      this.uniforms.uFlashColor.value.set(PALETTE.volt);
+      this.uniforms.uFlashColor.value.set(this.ghost);
       this.uniforms.uFlash.value = 0.55;
       return;
     }

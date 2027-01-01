@@ -19,6 +19,11 @@ export interface ComputedPlayerStats {
   killBats: number;
   batDamage: number;
   finisherWhirl: boolean;
+  knockbackMult: number;
+  boilingBloodDamage: number;
+  superconductDamage: number;
+  bloodCrystals: number;
+  bloodCrystalDamage: number;
   whirlHeal: number;
 
   // Core mobility & defense
@@ -229,6 +234,11 @@ export function computePlayerStats(player: PlayerState): ComputedPlayerStats {
   let killBats = 0;
   let batDamage = 0;
   let finisherWhirl = false;
+  let knockbackMult = 1;
+  let boilingBloodDamage = 0;
+  let superconductDamage = 0;
+  let bloodCrystals = 0;
+  let bloodCrystalDamage = 0;
   let whirlHeal = 0;
 
   let burnApply = 0;
@@ -284,6 +294,11 @@ export function computePlayerStats(player: PlayerState): ComputedPlayerStats {
     finisherIceDamage += num('finisherIceDamage');
     killBats += num('killBats');
     batDamage += num('batDamage');
+    if (num('knockbackMult') > 0) knockbackMult *= num('knockbackMult');
+    boilingBloodDamage += num('boilingBloodDamage');
+    superconductDamage += num('superconductDamage');
+    bloodCrystals += num('bloodCrystals');
+    bloodCrystalDamage += num('bloodCrystalDamage');
     finisherWhirl = finisherWhirl || bool('finisherWhirl');
     whirlHeal += num('whirlHeal');
     maxHpBonus += num('maxHpBonus');
@@ -448,7 +463,7 @@ export function computePlayerStats(player: PlayerState): ComputedPlayerStats {
     }
   }
 
-  const finalMaxHp = Math.max(40, Math.round((weapon.maxHp + maxHpBonus) * maxHpMult));
+  const finalMaxHp = Math.max(40, Math.round((weapon.maxHp + maxHpBonus + player.bonusMaxHp) * maxHpMult));
   const finalDamageTakenMult = Math.max(0.35, (1 - Math.min(0.6, damageReduction)) * playerDamageTakenMult);
   const finalMeleeDamageMult = Math.max(0.4, (1 + meleeDamageBonus) * meleeDamageMult * allDamageMult);
   const finalAttackSpeedMult = Math.min(2.4, Math.max(0.6, (1 + attackSpeedBonus) * attackSpeedMult));
@@ -466,6 +481,11 @@ export function computePlayerStats(player: PlayerState): ComputedPlayerStats {
     killBats,
     batDamage,
     finisherWhirl,
+    knockbackMult,
+    boilingBloodDamage,
+    superconductDamage,
+    bloodCrystals,
+    bloodCrystalDamage,
     whirlHeal,
 
     moveSpeed: Math.min(540, weapon.moveSpeed * (1 + moveSpeedBonus)),

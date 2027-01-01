@@ -336,6 +336,8 @@ export interface PlayerState {
   activeChaos: string[];
   weaponMods: string[];
   activeRelics: string[];
+  /** Bought in the shop, kept for the whole run. */
+  bonusMaxHp: number;
 }
 
 export type RoomObjectiveKind = 'purge' | 'survive' | 'bounty' | 'cursed' | 'ritual' | 'champion';
@@ -385,6 +387,9 @@ export interface SlashArc {
   isUltimate: boolean;
   weaponId?: WeaponId;
   element?: ElementId;
+  dashStrike?: boolean;
+  /** Stays where it was drawn instead of travelling with the hero. */
+  fixed?: boolean;
   /** Grows with the combo (0-3) and makes the trail wider and brighter. */
   tier?: number;
 }
@@ -494,6 +499,10 @@ export interface EnemyInstance {
   hitKnockback: Vec2;
   /** Time until this enemy can be slammed into a wall again. */
   slamCooldown?: number;
+  /** Time until this enemy can be staggered out of an attack again. */
+  poiseCooldown?: number;
+  /** Takes extra damage while this runs, after its shield broke. */
+  exposedTimer?: number;
   /** Marked target of the room's objective. */
   bounty?: boolean;
   alive: boolean;
@@ -645,7 +654,7 @@ export interface StyleState {
 export type KillStyle = 'steel' | ElementId;
 
 export type CombatEvent =
-  | { type: 'slash'; x: number; y: number; angle: number; comboStep: number; weaponId: WeaponId; color: string }
+  | { type: 'slash'; x: number; y: number; angle: number; comboStep: number; weaponId: WeaponId; color: string; dashStrike?: boolean }
   | { type: 'hit'; x: number; y: number; damage: number; angle: number; element?: ElementId; enemyUid: number }
   | { type: 'crit'; x: number; y: number; damage: number; angle: number; element?: ElementId; enemyUid: number }
   | { type: 'parry'; x: number; y: number; angle: number; count: number; damage: number }
@@ -654,6 +663,8 @@ export type CombatEvent =
   | { type: 'burrow_dive'; x: number; y: number }
   | { type: 'burrow_erupt'; x: number; y: number; radius: number; hitCount: number; color: string }
   | { type: 'ultimate'; x: number; y: number; radius: number; weaponId: WeaponId }
+  | { type: 'ult_strike'; x: number; y: number; angle: number; radius: number; weaponId: WeaponId; final: boolean }
+  | { type: 'shield_break'; x: number; y: number; color: string; isBoss: boolean }
   | { type: 'lightning_arc'; fromX: number; fromY: number; toX: number; toY: number; damage: number }
   | { type: 'guard'; x: number; y: number; angle: number }
   | { type: 'blink'; x: number; y: number; toX: number; toY: number }
@@ -758,6 +769,10 @@ export interface RenderSnapshot {
   objective: RoomObjectiveState;
   chest: CursedChest | null;
   phantom: Phantom | null;
+  /** Element that leads the current build; it colours the weapon. */
+  primaryElement: ElementId | null;
+  /** The Bloodmoon art being performed, if any. */
+  ultimate: { weaponId: WeaponId; timeLeft: number } | null;
   orbitBlades: Vec2[];
   waveIndex: number;
   totalWaves: number;
@@ -962,6 +977,7 @@ export interface SavedRunData {
   activeChaos: string[];
   weaponMods: string[];
   activeRelics: string[];
+  bonusMaxHp?: number;
   telemetry: RunTelemetry;
   pendingRewardType?: DoorRewardType;
   runId?: string;
