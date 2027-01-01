@@ -1,7 +1,7 @@
 import { EnemyInstance, PALETTE, RenderSnapshot, Vec2 } from '../types';
 import { drawIcon } from '../ui/icons';
 import { AimTarget } from '../render/gameRenderer';
-import { clamp } from './space';
+import { AIM_HEIGHT, clamp } from './space';
 
 export type Project = (x: number, y: number, height: number) => Vec2;
 
@@ -25,10 +25,7 @@ export class Overlay {
   private texts: FloatText[] = [];
   private confirmTimer = 0;
   private confirmColor: string = PALETTE.ivory;
-  private hintAlpha = 1;
   /** Top edge of the touch buttons in canvas pixels, measured once while the hints are on screen. */
-  private deckTop = { w: 0, h: 0, y: 0 };
-  showHints = true;
   showNumbers = true;
   mobile = false;
   aim: AimTarget | null = null;
@@ -66,7 +63,6 @@ export class Overlay {
     this.playerTicks(s, project, k);
     this.doorLabels(s, project, k);
     this.chestLabel(s, project, k);
-    this.hints(s, dt, w, h, project, k);
 
     this.texts = this.texts.filter((t) => (t.age += dt) < t.life);
     for (const t of this.texts) {
@@ -165,45 +161,8 @@ export class Overlay {
     g.fillText('斩开：迎战伏兵，多得一份神佑', p.x, p.y);
   }
 
-  private hints(s: RenderSnapshot, dt: number, w: number, h: number, project: Project, k: number): void {
-    const on = this.showHints && s.phase === 'playing' && s.act === 1 && s.roomInAct === 1 && !s.arena.isBossArena && !s.roomCleared;
-    this.hintAlpha += ((on ? 1 : 0) - this.hintAlpha) * Math.min(1, dt * 4.5);
-    if (this.hintAlpha < 0.02) return;
-    const lines = this.mobile
-      ? ['左摇杆移动 · 右侧按键斩击 / 潜地 / 闪避', '挥斩血红弹幕，三倍伤害弹回去']
-      : ['WASD 移动 · 左键斩击弹反 · 右键潜地破土 · 空格冲刺 · Q 奥义', '挥斩血红弹幕，三倍伤害弹回去 · 清场后步入上方传送门'];
-    const g = this.ctx;
-    const base = project(480, 500, 0);
-    const step = (this.mobile ? 28 : 22) * k;
-    // The camera follows the hero on phones, so keep the lines from sliding under the thumbs
-    const floor = w < h ? this.touchTop(w, h) : h; // Sideways, the buttons sit beside the text
-    const y = this.mobile ? Math.min(base.y, floor - step - 18 * k) : base.y;
-    lines.forEach((t, i) => {
-      g.globalAlpha = this.hintAlpha * (i ? 0.7 : 0.88);
-      g.font = `600 ${((this.mobile ? 21 : 14.5) * k).toFixed(1)}px ${FONT}`;
-      const x = this.mobile ? w / 2 : base.x;
-      g.lineWidth = 3;
-      g.strokeStyle = 'rgba(8,5,5,0.8)';
-      g.strokeText(t, x, y + i * step);
-      g.fillStyle = i ? PALETTE.gold : PALETTE.ivory;
-      g.fillText(t, x, y + i * step);
-    });
-    g.globalAlpha = 1;
-  }
-
-  private touchTop(w: number, h: number): number {
-    const d = this.deckTop;
-    if (d.w === w && d.h === h) return d.y;
-    const view = this.ctx.canvas.getBoundingClientRect();
-    let top = Infinity;
-    for (const b of document.querySelectorAll('#touch-controls .touch-btn, #touch-controls .touch-joystick-zone')) {
-      const r = b.getBoundingClientRect();
-      if (r.height > 0) top = Math.min(top, r.top);
-    }
-    if (!Number.isFinite(top) || view.height === 0) return h;
-    this.deckTop = { w, h, y: ((top - view.top) * h) / view.height };
-    return this.deckTop.y;
-  }
+  /** Projects through the camera before shake, so the crosshair stays exactly under the mouse. */
+  steady: Project | null = null;
 
   private crosshair(s: RenderSnapshot, dt: number, project: Project, k: number): void {
     this.confirmTimer = Math.max(0, this.confirmTimer - dt);
@@ -223,7 +182,7 @@ export class Overlay {
         g.stroke();
       }
     } else if (this.pointer) {
-      const p = project(this.pointer.x, this.pointer.y, 0);
+      const p = (this.steady ?? project)(this.pointer.x, this.pointer.y, AIM_HEIGHT);
       const gap = (6 + hit * 5) * k;
       const len = 7 * k;
       for (const [color, width] of [['rgba(8,5,5,0.8)', 4], [hit > 0 ? this.confirmColor : PALETTE.ivory, 1.9]] as const) {

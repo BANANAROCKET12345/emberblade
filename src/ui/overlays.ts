@@ -147,6 +147,7 @@ export class UIOverlays {
   private readonly hudGoalLine = el<HTMLElement>('hud-goal-line');
   private readonly hudGoalTimer = el<HTMLElement>('hud-goal-timer');
   private readonly hudGoalFill = el<HTMLElement>('hud-goal-fill');
+  private lastGoalText = '';
   private readonly hudDashWidget = el<HTMLElement>('hud-dash-widget');
   private readonly hudUltRing = el<HTMLElement>('hud-ult-ring');
   private readonly hudHpFill = el<HTMLElement>('hud-hp-fill');
@@ -436,7 +437,12 @@ export class UIOverlays {
         </div>`;
     }).join('');
     this.animateFills(this.altarList, this.altarFills);
-    if (focusedId) this.altarList.querySelector<HTMLElement>(`[data-upgrade="${focusedId}"]`)?.focus();
+    if (focusedId) {
+      // A finished row has no button left to return to
+      const open = `[data-upgrade]:not(:disabled)`;
+      const next = this.altarList.querySelector<HTMLElement>(`[data-upgrade="${focusedId}"]:not(:disabled)`) ?? this.altarList.querySelector<HTMLElement>(open);
+      (next ?? this.dialogAltar.querySelector<HTMLElement>('.dialog-footer button, .dialog-header button'))?.focus();
+    }
     if (step) this.altarList.querySelector<HTMLElement>(`[data-step="${step}"]:not(:disabled), [data-step]:not(:disabled)`)?.focus();
   }
 
@@ -453,6 +459,8 @@ export class UIOverlays {
       state.phase === 'shop';
 
     this.combatHud.hidden = !showHud;
+    // Banners and the combo counter would show through the menus laid over them
+    this.combatHud.classList.toggle('behind-menu', !isPlaying);
     this.touchControls.hidden = !isPlaying;
     this.touchControls.classList.toggle('enabled-for-play', isPlaying);
 
@@ -546,6 +554,14 @@ export class UIOverlays {
     this.btnTitleSettings.addEventListener('click', () => this.openSettings());
 
     this.btnHudPause.addEventListener('click', () => this.cb.onTogglePause());
+
+    this.hudBuildBar.addEventListener('keydown', (e) => {
+      if (e.code !== 'Enter' && e.code !== 'Space') return;
+      // Otherwise the same key would also dash
+      e.preventDefault();
+      e.stopPropagation();
+      this.hudBuildBar.click();
+    });
 
     // Clicking/tapping the HUD build bar opens the mid-run Build & Live Stats Inspector
     this.hudBuildBar.addEventListener('click', () => {
@@ -983,7 +999,7 @@ export class UIOverlays {
     let glyph = 'swords';
     let timer = -1;
     if (state.chest === 'ambush') [text, glyph] = ['击败宝箱伏兵', 'chest'];
-    else if (state.roomCleared) [text, glyph] = [state.chest === 'ready' ? '可斩开诅咒宝箱' : '已肃清', state.chest === 'ready' ? 'chest' : 'check'];
+    else if (state.roomCleared) [text, glyph] = [state.chest === 'ready' ? '可斩开宝箱' : '已肃清', state.chest === 'ready' ? 'chest' : 'check'];
     else if (boss) [text, glyph] = ['首领战', 'skull'];
     else if (o.kind === 'survive') {
       [text, glyph] = [`坚守 ${Math.ceil(o.timeLeft)} 秒`, o.icon];
@@ -997,7 +1013,11 @@ export class UIOverlays {
       [text, glyph] = ['击败先锋', o.icon];
       timer = o.timeLeft / o.duration;
     } else if (o.kind === 'cursed') [text, glyph] = [`诅咒宝箱 · ${wave}`, o.icon];
-    if (this.hudWaveBadge.textContent !== text) this.hudWaveBadge.textContent = text;
+    if (text !== this.lastGoalText) {
+      this.lastGoalText = text;
+      // Each half stays whole, so a narrow phone can stack them
+      this.hudWaveBadge.innerHTML = text.split(' · ').map((part) => `<span>${escapeHtml(part)}</span>`).join('<span class="goal-dot"> · </span>');
+    }
     if (glyph !== this.lastGoalIcon) {
       this.lastGoalIcon = glyph;
       this.hudGoalIcon.innerHTML = icon(glyph);
@@ -1211,6 +1231,9 @@ export class UIOverlays {
     this.shopRerollCost.textContent = `${shop.rerollCost}`;
     this.btnShopReroll.disabled = !shop.canReroll || gold < shop.rerollCost;
 
+    const active = document.activeElement as HTMLElement | null;
+    const hadFocus = this.overlayShop.contains(active);
+    const focusedOffer = active?.dataset.offerId;
     this.shopOffers.innerHTML = shop.offers
       .map((offer) => {
         const unaffordable = !offer.purchased && gold < offer.price;
@@ -1241,6 +1264,15 @@ export class UIOverlays {
       .join('');
 
     this.animateFills(this.shopOffers, this.shopFills);
+    // Buying rebuilds the cards; keyboard and pad carry on from the same place
+    if (hadFocus && (focusedOffer || active === this.btnShopReroll)) {
+      const cards = [...this.shopOffers.querySelectorAll<HTMLButtonElement>('.shop-offer-card')];
+      const from = focusedOffer ? cards.findIndex((c) => c.dataset.offerId === focusedOffer) : -1;
+      const next = focusedOffer
+        ? [...cards.slice(from), ...cards.slice(0, from)].find((c) => !c.disabled)
+        : this.btnShopReroll.disabled ? cards.find((c) => !c.disabled) : this.btnShopReroll;
+      (next ?? this.btnShopLeave).focus();
+    }
     this.shopOffers.querySelectorAll<HTMLButtonElement>('.shop-offer-card').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.offerId;
@@ -1281,7 +1313,7 @@ export class UIOverlays {
 
     this.pauseSummary.innerHTML = `
       <div>当前位置<strong>${state.endless ? `L${state.endlessLoop} ` : ''}第${ACT_NAMES[state.act - 1]}幕 · ${state.roomInAct}</strong></div>
-      <div>生命 / 金币<strong>${Math.ceil(p.hp)}/${Math.ceil(p.maxHp)} · ${Math.floor(p.gold)} ${icon('coin')}</strong></div>
+      <div>生命 / 金币<strong><span>${Math.ceil(p.hp)}/${Math.ceil(p.maxHp)}</span> <span>${icon('coin')}${Math.floor(p.gold)}</span></strong></div>
       <div>风格巅峰<strong>${state.style.peakRank === 'SSS' ? 'SSS' : state.style.peakRank}</strong></div>
       <div>当前兵器<strong>${escapeHtml(getWeaponDef(p.weaponId).name)}</strong></div>
     `;

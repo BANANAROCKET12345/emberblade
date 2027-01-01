@@ -261,6 +261,7 @@ export class GameController {
       activeChaos: [],
       weaponMods: [],
       activeRelics: [],
+      bonusMaxHp: 0,
     };
   }
 
@@ -276,7 +277,7 @@ export class GameController {
     stats.parryDamageMult *= dmg;
     stats.burrowDamage *= dmg;
     stats.ultDamage *= dmg;
-    stats.roomStartShield = Math.max(stats.roomStartShield, upgradeValue(up, 'ward'));
+    stats.roomStartShield += upgradeValue(up, 'ward');
     if (this.settings.godMode) {
       stats.damageTakenMult *= 1 - godModeReduction(this.meta.assistDeaths);
     }
@@ -345,6 +346,10 @@ export class GameController {
       hazardTickCooldowns: new Map(),
       killSlowTimer: 0,
       phantom: null,
+      ultimate: null,
+      dashStrikeQueued: false,
+      dashStrikeWindow: 0,
+      currentSwingDash: false,
       orbitAngle: 0,
       onEnemyDied: (enemy) => this.handleEnemyDiedHook(enemy),
     };
@@ -508,6 +513,7 @@ export class GameController {
     player.activeChaos = [...saved.activeChaos];
     player.weaponMods = [...saved.weaponMods];
     player.activeRelics = [...saved.activeRelics];
+    player.bonusMaxHp = saved.bonusMaxHp ?? 0;
 
     this.ctx = this.createCombatContext(arena, player, { ...saved.telemetry });
     this.recomputePlayerStats(false);
@@ -720,6 +726,9 @@ export class GameController {
     this.ctx.bulletTimeTimer = 0;
     this.ctx.killSlowTimer = 0;
     this.ctx.phantom = null;
+    this.ctx.ultimate = null;
+    this.ctx.dashStrikeQueued = false;
+    this.ctx.dashStrikeWindow = 0;
     this.ctx.timeScale = 1.0;
     this.clearBufferedHitstopInput();
     this.plan = planRoom(act, roomInAct, this.layoutSeed, this.endlessLoop);
@@ -1029,9 +1038,14 @@ export class GameController {
   private openBonusDraft(): void {
     this.draftRerollCount = 0;
     this.openElementalDraft(shuffle<ElementId>(['ember', 'volt', 'frost', 'blood'])[0]);
-    if (this.draftState) this.draftState.subtitle = `${this.objective.kind === 'champion' ? '先锋的遗物' : '诅咒宝箱的馈赠'} · 选完仍可踏入传送门`;
     this.bonusDraft = true;
+    this.labelBonusDraft();
     this.uiDirty = true;
+  }
+
+  private labelBonusDraft(): void {
+    if (!this.bonusDraft || !this.draftState) return;
+    this.draftState.subtitle = `${this.objective.kind === 'champion' ? '先锋的遗物' : '诅咒宝箱的馈赠'} · 选完仍可踏入传送门`;
   }
 
   private getNewlyUnlockedDuosForElement(element: ElementId, sampleBoonId?: string): DuoBoonDef[] {
@@ -1091,7 +1105,7 @@ export class GameController {
 
     if (fixed) {
       const doors = [makeDoor('left', fixed[0]), makeDoor('right', fixed[1])];
-      if (this.roomInAct === ROOMS_PER_ACT) doors[1].sublabel = `${doors[1].sublabel} → 迎战首领`;
+      if (this.roomInAct === ROOMS_PER_ACT) doors[1].sublabel = '随后迎战首领';
       return doors;
     }
 
@@ -1103,7 +1117,7 @@ export class GameController {
       const rightType: DoorRewardType =
         this.ctx.player.gold >= 50 ? 'shop' : hpRatio < 0.55 ? 'heal' : 'forge';
       const rightDoor = makeDoor('right', rightType);
-      rightDoor.sublabel = `${rightDoor.sublabel} → 迎战首领`;
+      rightDoor.sublabel = '随后迎战首领';
       return [makeDoor('left', 'boss'), rightDoor];
     }
 
@@ -1552,6 +1566,7 @@ export class GameController {
 
     if (this.pendingDraftKind === 'boon' && this.pendingDraftElement) {
       this.openElementalDraft(this.pendingDraftElement);
+      this.labelBonusDraft();
     } else if (this.pendingDraftKind === 'chaos') {
       this.openChaosDraft();
     } else if (this.pendingDraftKind === 'forge') {
@@ -1640,7 +1655,7 @@ export class GameController {
       kind: 'max_hp',
       name: '焦铁心核',
       nameEn: 'IRON HEART',
-      description: '立即恢复 25 生命并获得 25 点寒曜护盾与 35% 奥义充能。',
+      description: '生命上限 +20 并恢复 25 生命，再得 25 点寒曜护盾与 35% 奥义充能。',
       price: 38,
       accent: PALETTE.crimson,
       icon: 'heart',
@@ -1691,7 +1706,10 @@ export class GameController {
       healPlayer(p, 45);
       p.shield = Math.min(140, p.shield + 15);
     } else if (offer.kind === 'max_hp') {
-      healPlayer(p, 25);
+      // The larger pool arrives filled
+      p.bonusMaxHp += 20;
+      this.recomputePlayerStats(true);
+      healPlayer(p, 5);
       p.shield = Math.min(140, p.shield + 25);
       addUltCharge(this.ctx, 35);
     } else if (offer.kind === 'chaos' && offer.chaosId) {
@@ -1817,6 +1835,7 @@ export class GameController {
       activeChaos: [...p.activeChaos],
       weaponMods: [...p.weaponMods],
       activeRelics: [...p.activeRelics],
+      bonusMaxHp: p.bonusMaxHp,
       telemetry: { ...this.ctx.telemetry },
       runId: this.runId,
       layoutSeed: this.layoutSeed,
@@ -2041,6 +2060,8 @@ export class GameController {
       objective: this.objective,
       chest: this.chest,
       phantom: this.ctx.phantom,
+      primaryElement: this.ctx.stats.primaryElement ?? null,
+      ultimate: this.ctx.ultimate && { weaponId: this.ctx.player.weaponId, timeLeft: this.ctx.ultimate.timeLeft },
       orbitBlades: orbitBladePositions(this.ctx),
       waveIndex: this.waveIndex,
       totalWaves: this.totalWaves,

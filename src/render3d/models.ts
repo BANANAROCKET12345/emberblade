@@ -4,7 +4,7 @@ import { Balance, Gait, smooth, swing } from './motion';
 import { getBossDef, getEnemyDef } from '../data/enemies';
 import { EnemyArchetypeId, EnemyInstance, KillStyle, PALETTE } from '../types';
 import { KILL_LOOKS } from './killFx';
-import { ActorUniforms, ball, blade, cone, createActorMaterial, cyl, facet, gem, lathe, PartBuilder, Surface, torus } from './parts';
+import { ActorUniforms, actorUniforms, ball, blade, cone, createActorMaterial, cyl, facet, gem, lathe, PartBuilder, Surface, torus } from './parts';
 import { BRONZE, buildRig, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, rigJobs, SculptJob, STEEL } from './rig';
 import { bladeOutline, lock, P3, Sculpt, sculpt, skirt } from './sculpt';
 import { clamp, damp, lerp, lerpAngle, wx, wz, HALF_D, HALF_W } from './space';
@@ -622,6 +622,7 @@ export const ENEMY_MODEL_IDS = [...new Set(['thrall', 'acolyte', 'crusher', 'iro
 
 const HOVERS = new Set<string>(['acolyte', 'obelisk', 'wraith', 'storm_twins', 'crimson_sovereign']);
 const UP = new THREE.Vector3(0, 1, 0);
+const SIDE = new THREE.Vector3(0, 0, 1);
 const DEATH_TIME = 0.55;
 
 function rigKey(e: EnemyInstance): string {
@@ -636,7 +637,8 @@ export class EnemyModel {
   private swings = 0;
   private wasBusy = false;
   private readonly uniforms: ActorUniforms;
-  private readonly material: THREE.MeshStandardMaterial;
+  /** Only sculpted figures need it; rigged models bring their own. */
+  private readonly material: THREE.MeshStandardMaterial | null;
   private readonly baseScale: number;
   private readonly bodyY: number;
   private yaw: number;
@@ -650,6 +652,8 @@ export class EnemyModel {
   private tumble = 0;
   private guard = 0;
   private twist = 0;
+  private flinch = 0;
+  private lastFlash = 0;
   private stride = 0;
   private sway = 0;
   private wasStunned = false;
@@ -657,20 +661,22 @@ export class EnemyModel {
   private readonly balance: Balance;
 
   constructor(e: EnemyInstance) {
-    const { material, uniforms } = createActorMaterial(e.elite ? PALETTE.gold : '#5f7488');
-    this.material = material;
-    this.uniforms = uniforms;
-    this.uid = e.uid;
-    uniforms.uFill.value = e.isBoss ? 0.3 : 0.14;
+    // Blood-gold edges for the enemy, cold silver for the hero
+    const rim = e.elite ? PALETTE.gold : '#a8604a';
     const key = rigKey(e);
     const asset = glbLibrary.get(key);
+    const own = asset ? null : createActorMaterial(rim);
+    this.material = own?.material ?? null;
+    const uniforms = (this.uniforms = own?.uniforms ?? actorUniforms(rim));
+    this.uid = e.uid;
+    uniforms.uFill.value = e.isBoss ? 0.3 : 0.14;
     this.actor = asset && new GlbActor(asset, uniforms);
     if (this.actor) {
       this.root.add(this.actor.root);
       // Painted textures are darker than the sculpted figures' flat colours
       uniforms.uFill.value = e.isBoss ? 0.55 : 0.38;
     }
-    this.rig = this.actor ? null : buildRig(key, e.isBoss ? BOSS_RIGS[key] : ENEMY_RIGS[e.defId as EnemyArchetypeId], material, this.root);
+    this.rig = this.actor ? null : buildRig(key, e.isBoss ? BOSS_RIGS[key] : ENEMY_RIGS[e.defId as EnemyArchetypeId], this.material!, this.root);
     const baseRadius = e.isBoss && e.bossId ? getBossDef(e.bossId).radius : getEnemyDef(e.defId as EnemyArchetypeId).radius;
     this.baseScale = e.radius / baseRadius;
     this.bodyY = this.rig?.body.position.y ?? 0;
@@ -780,7 +786,12 @@ export class EnemyModel {
     if (this.actor) this.drive(this.actor, e, windup, t, time, step);
     else if (this.rig) this.poseRig(this.rig, e, speed, windup, attack, time, step);
 
-    this.uniforms.uFlash.value = clamp(e.hitFlash / 0.14, 0, 1) * 0.85;
+    const exposed = e.exposedTimer ? clamp(e.exposedTimer * 3, 0, 1) * (0.09 + Math.sin(time * 16) * 0.05) : 0;
+    const struck = clamp(e.hitFlash / 0.14, 0, 1) * 0.85;
+    this.uniforms.uFlashColor.value.set(struck > exposed ? '#ffffff' : PALETTE.gold);
+    this.uniforms.uFlash.value = Math.max(struck, exposed);
+    if (e.hitFlash > this.lastFlash + 0.02) this.flinch = e.isBoss ? 0.35 : e.elite ? 0.6 : 1;
+    this.lastFlash = e.hitFlash;
     this.uniforms.uFrost.value = lerp(this.uniforms.uFrost.value, frozen ? 1 : e.chillTimer > 0 ? 0.45 : 0, damp(12, dt));
     this.uniforms.uGlow.value = 1 + windup * 1.3 + (e.isBoss ? (e.bossPhase - 1) * 0.4 : 0) - (stunned ? 0.7 : 0);
   }
@@ -830,6 +841,12 @@ export class EnemyModel {
     this.twist = lerp(this.twist, twist, damp(20, dt));
     a.turn('spine', UP, this.twist * 0.7);
     a.turn('upperArmR', UP, this.twist);
+    // A blow snaps the chest and head back over whatever the body is doing
+    this.flinch *= Math.exp(-dt * 11);
+    if (this.flinch > 0.01) {
+      a.turn('spine', SIDE, this.flinch * 0.34);
+      a.turn('neck', SIDE, this.flinch * 0.22);
+    }
     // Shield lowers whenever the guard is actually down, so the opening is visible
     if (warden) {
       this.guard = lerp(this.guard, stunned || e.state === 'recover' ? 1 : 0, damp(12, dt));
@@ -916,6 +933,6 @@ export class EnemyModel {
   dispose(): void {
     this.root.removeFromParent();
     this.actor?.dispose();
-    this.material.dispose();
+    this.material?.dispose();
   }
 }

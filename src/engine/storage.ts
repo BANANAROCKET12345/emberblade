@@ -383,6 +383,7 @@ export function loadSavedRun(): SavedRunData | null {
       activeRelics: Array.isArray(parsed.activeRelics)
         ? parsed.activeRelics.filter((x): x is string => typeof x === 'string')
         : [],
+      bonusMaxHp: clampNum(parsed.bonusMaxHp, 0, 0, 2000),
       telemetry: {
         score: clampNum(parsed.telemetry?.score, 0, 0, 999999999),
         kills: clampNum(parsed.telemetry?.kills, 0, 0, 999999),

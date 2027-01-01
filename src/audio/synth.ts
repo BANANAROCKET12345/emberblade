@@ -9,6 +9,22 @@ import {
 
 export type BgmMode = 'none' | 'title' | 'combat' | 'boss' | 'eclipse';
 
+/** Filter settings of the music bus: wide open, and behind a menu. */
+const OPEN_HZ = 18000;
+const MENU_HZ = 620;
+const MENU_LEVEL = 0.5;
+/** Arena pixels between two footfalls. */
+const STRIDE = 62;
+/** -10 dB. */
+const DUCK_LEVEL = 0.316;
+
+/** Every act bends the same bass line to another mode and wears another timbre. */
+const ACT_TONES: Record<1 | 2 | 3, { shift: number; bend: Record<number, number>; wave: OscillatorType; open: number }> = {
+  1: { shift: 1, bend: {}, wave: 'sawtooth', open: 1 }, // D Phrygian, forge grit
+  2: { shift: 2 ** (-2 / 12), bend: { 77.78: 82.41 }, wave: 'square', open: 0.72 }, // C Dorian, hollow ice
+  3: { shift: 2 ** (1 / 12), bend: { 98: 103.83, 87.31: 92.5 }, wave: 'sawtooth', open: 1.35 }, // E flat, raised and harsh
+};
+
 type AudioContextCtor = new () => AudioContext;
 
 function clamp(v: number, min: number, max: number): number {
@@ -21,6 +37,13 @@ export class CombatAudioSynth {
   private sfxGain: GainNode | null = null;
   private bgmGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  /** Music passes through these two: big moments duck the first, menus muffle both. */
+  private duckGain: GainNode | null = null;
+  private bgmFilter: BiquadFilterNode | null = null;
+  private muffled = false;
+  private act: 1 | 2 | 3 = 1;
+  private weapon: WeaponId = 'katana';
+  private lastStep: { x: number; y: number; walked: number } | null = null;
 
   private masterVolume = 0.78;
   private sfxVolume = 0.85;
@@ -75,7 +98,13 @@ export class CombatAudioSynth {
         this.bgmGain = ctx.createGain();
 
         this.sfxGain.connect(compressor);
-        this.bgmGain.connect(compressor);
+        this.duckGain = ctx.createGain();
+        this.bgmFilter = ctx.createBiquadFilter();
+        this.bgmFilter.type = 'lowpass';
+        this.bgmFilter.frequency.value = OPEN_HZ;
+        this.bgmGain.connect(this.bgmFilter);
+        this.bgmFilter.connect(this.duckGain);
+        this.duckGain.connect(compressor);
         compressor.connect(this.masterGain);
         this.masterGain.connect(ctx.destination);
 
@@ -120,6 +149,38 @@ export class CombatAudioSynth {
     this.masterGain.gain.setTargetAtTime(master, now, 0.02);
     this.sfxGain.gain.setTargetAtTime(this.sfxVolume, now, 0.02);
     this.bgmGain.gain.setTargetAtTime(this.bgmVolume * 0.45, now, 0.04);
+  }
+
+  /** Pulls the music down by 10 dB and dulls it for a moment, so a parry rings through. */
+  public duck(hold = 0.16): void {
+    if (!this.ctx || !this.duckGain || !this.bgmFilter) return;
+    const now = this.ctx.currentTime;
+    const level = this.muffled ? MENU_LEVEL : 1;
+    const g = this.duckGain.gain;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(DUCK_LEVEL * level, now, 0.008);
+    g.setTargetAtTime(level, now + hold, 0.16);
+    const f = this.bgmFilter.frequency;
+    f.cancelScheduledValues(now);
+    f.setTargetAtTime(520, now, 0.008);
+    f.setTargetAtTime(this.muffled ? MENU_HZ : OPEN_HZ, now + hold, 0.09);
+  }
+
+  /** Softens the music behind menus. */
+  private setMuffled(on: boolean): void {
+    if (on === this.muffled || !this.ctx || !this.duckGain || !this.bgmFilter) return;
+    this.muffled = on;
+    const now = this.ctx.currentTime;
+    for (const [p, v] of [[this.duckGain.gain, on ? MENU_LEVEL : 1], [this.bgmFilter.frequency, on ? MENU_HZ : OPEN_HZ]] as const) {
+      p.cancelScheduledValues(now);
+      p.setTargetAtTime(v, now, 0.14);
+    }
+  }
+
+  /** Silence while the page is in the background. */
+  public setBackground(hidden: boolean): void {
+    if (!this.ctx) return;
+    void (hidden ? this.ctx.suspend() : this.ctx.resume()).catch(() => undefined);
   }
 
   private createNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
@@ -179,101 +240,200 @@ export class CombatAudioSynth {
     src.stop(startTime + duration + 0.02);
   }
 
-  public playSlash(comboStep: number, weaponId: WeaponId): void {
+  /** One oscillator with a percussive envelope: the building block of most sounds below. */
+  private tone(
+    at: number,
+    dur: number,
+    type: OscillatorType,
+    from: number,
+    to: number,
+    peak: number,
+    o: { attack?: number; filter?: [BiquadFilterType, number, number]; out?: AudioNode | null } = {},
+  ): void {
+    const out = o.out ?? this.sfxGain;
+    if (!this.ctx || !out) return;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, at);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, to), at + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.linearRampToValueAtTime(peak, at + Math.min(o.attack ?? 0.004, dur * 0.5));
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    let last: AudioNode = osc;
+    if (o.filter) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = o.filter[0];
+      f.frequency.value = o.filter[1];
+      f.Q.value = o.filter[2];
+      last.connect(f);
+      last = f;
+    }
+    last.connect(g);
+    g.connect(out);
+    osc.start(at);
+    osc.stop(at + dur + 0.03);
+  }
+
+  /** Each weapon has its own voice; the combo climbs one, then two semitones. */
+  public playSlash(comboStep: number, weaponId: WeaponId, dashStrike = false): void {
     if (!this.canPlay('slash', 35) || !this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    const stepPitch = comboStep === 0 ? 1.0 : comboStep === 1 ? 1.18 : 1.38;
-    const weaponPitch = weaponId === 'daggers' ? 1.32 : weaponId === 'scythe' ? 0.66 : 1.0;
-    const dur = weaponId === 'daggers' ? 0.12 : weaponId === 'scythe' ? 0.24 : 0.16;
+    const out = this.sfxGain;
+    const step = Math.min(2, comboStep);
+    // A little drift keeps rapid cuts from wearing on the ear
+    const drift = 1 + (Math.random() * 2 - 1) * (weaponId === 'daggers' ? 0.06 : 0.02);
+    const k = 2 ** ([0, 1, 3][step] / 12) * drift;
+    const last = step === 2 || dashStrike;
 
-    // 1. Sharp sweeping steel air whoosh
-    this.spawnNoise(
-      now,
-      dur,
-      'bandpass',
-      1700 * weaponPitch * stepPitch,
-      460 * weaponPitch * stepPitch,
-      2.6,
-      comboStep === 2 ? 0.42 : 0.3,
-      this.sfxGain,
-    );
-
-    // 2. Metallic blade edge ring rising across combo 1 -> 2 -> 3
-    const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    const baseFreq = 540 * weaponPitch * stepPitch;
-    osc.frequency.setValueAtTime(baseFreq * 1.45, now);
-    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, now + dur);
-
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(comboStep === 2 ? 0.22 : 0.13, now + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-    osc.connect(g);
-    g.connect(this.sfxGain);
-    osc.start(now);
-    osc.stop(now + dur + 0.02);
+    if (weaponId === 'daggers') {
+      // Two short cuts, one for each hand
+      for (const [i, p] of [1, 1.14].entries()) {
+        const t = now + i * 0.042;
+        this.spawnNoise(t, 0.075, 'bandpass', 4600 * k * p, 1700 * k, 2.8, last ? 0.34 : 0.25, out);
+        this.tone(t, 0.07, 'triangle', 1850 * k * p, 1150 * k, 0.07);
+      }
+    } else if (weaponId === 'scythe') {
+      // A slow body of air with iron behind it
+      this.spawnNoise(now, 0.3, 'bandpass', 300 * k, 980 * k, 1.5, last ? 0.55 : 0.42, out);
+      this.spawnNoise(now + 0.05, 0.24, 'lowpass', 760 * k, 190, 0.9, 0.3, out);
+      this.tone(now, 0.26, 'triangle', 250 * k, 128 * k, 0.17, { attack: 0.03 });
+    } else {
+      // Thin air, then the steel singing in uneven overtones
+      this.spawnNoise(now, 0.14, 'bandpass', 2700 * k, 820 * k, 2.6, last ? 0.4 : 0.29, out);
+      for (const [f, peak, dur] of [[1480, 0.07, 0.26], [2217, 0.045, 0.2], [3340, 0.024, 0.15]] as const) {
+        this.tone(now + 0.012, dur, 'sine', f * k * 1.02, f * k, peak);
+      }
+    }
+    // Finishers carry a wide low tail
+    if (last) {
+      this.tone(now, weaponId === 'scythe' ? 0.42 : 0.28, 'sine', weaponId === 'scythe' ? 118 : 150, 42, weaponId === 'daggers' ? 0.2 : 0.34);
+      this.spawnNoise(now + 0.03, 0.3, 'lowpass', 420, 90, 0.8, 0.2, out);
+    }
+    if (dashStrike) this.spawnNoise(now, 0.2, 'highpass', 1400, 5200, 0.9, 0.2, out);
   }
 
   public playHit(isCrit: boolean, element?: ElementId): void {
-    if (!this.canPlay(isCrit ? 'crit' : 'hit', isCrit ? 28 : 34) || !this.ctx || !this.sfxGain) {
-      return;
-    }
+    if (!this.canPlay(isCrit ? 'crit' : 'hit', isCrit ? 28 : 34) || !this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
+    const out = this.sfxGain;
+    const drift = 0.95 + Math.random() * 0.1;
+    const weapon = this.weapon;
 
-    // 1. Visceral low-mid flesh/armor punch
-    const thud = this.ctx.createOscillator();
-    thud.type = 'sine';
-    thud.frequency.setValueAtTime(isCrit ? 195 : 145, now);
-    thud.frequency.exponentialRampToValueAtTime(42, now + (isCrit ? 0.14 : 0.095));
+    // Body: how heavy the weapon lands
+    const body = weapon === 'scythe' ? 0.76 : weapon === 'daggers' ? 1.35 : 1;
+    this.tone(now, (isCrit ? 0.15 : 0.1) / Math.sqrt(body), 'sine', (isCrit ? 195 : 145) * body * drift, 42, (isCrit ? 0.5 : 0.32) / Math.sqrt(body), { attack: 0.002 });
+    this.spawnNoise(now, isCrit ? 0.11 : 0.07, 'bandpass', (isCrit ? 2400 : 1500) * body * drift, 420, 1.8, isCrit ? 0.36 : 0.22, out);
 
-    const thudGain = this.ctx.createGain();
-    thudGain.gain.setValueAtTime(isCrit ? 0.48 : 0.3, now);
-    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + (isCrit ? 0.15 : 0.1));
+    // Edge: what it is made of
+    if (weapon === 'katana') this.tone(now, 0.13, 'triangle', 1960 * drift, 1860 * drift, 0.05);
+    else if (weapon === 'daggers') this.spawnNoise(now + 0.028, 0.045, 'highpass', 4200 * drift, 3000, 1.2, 0.14, out);
+    else {
+      for (const f of [212, 331]) this.tone(now, 0.24, 'triangle', f * drift, f * 0.94, 0.11);
+    }
 
-    thud.connect(thudGain);
-    thudGain.connect(this.sfxGain);
-    thud.start(now);
-    thud.stop(now + 0.16);
-
-    // 2. Crisp impact transient crunch
-    this.spawnNoise(
-      now,
-      isCrit ? 0.11 : 0.07,
-      'bandpass',
-      isCrit ? 2400 : 1500,
-      420,
-      1.8,
-      isCrit ? 0.36 : 0.22,
-      this.sfxGain,
-    );
-
-    // 3. Crit harmonic metallic snap
     if (isCrit) {
       const freqs = element === 'frost' ? [1320, 1980] : element === 'volt' ? [1180, 1760] : [980, 1480];
-      for (const f of freqs) {
-        const chime = this.ctx.createOscillator();
-        chime.type = 'sawtooth';
-        chime.frequency.setValueAtTime(f, now);
-        chime.frequency.exponentialRampToValueAtTime(f * 1.12, now + 0.16);
-
-        const filt = this.ctx.createBiquadFilter();
-        filt.type = 'bandpass';
-        filt.frequency.value = f * 1.2;
-        filt.Q.value = 3;
-
-        const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.14, now);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
-
-        chime.connect(filt);
-        filt.connect(g);
-        g.connect(this.sfxGain);
-        chime.start(now);
-        chime.stop(now + 0.2);
-      }
+      for (const f of freqs) this.tone(now, 0.18, 'sawtooth', f, f * 1.12, 0.14, { attack: 0.002, filter: ['bandpass', f * 1.2, 3] });
     }
+  }
+
+  /** A body thrown against stone. */
+  public playWallSlam(): void {
+    if (!this.canPlay('wall_slam', 70) || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.tone(now, 0.4, 'sine', 96, 30, 0.6);
+    this.spawnNoise(now, 0.34, 'lowpass', 520, 80, 0.8, 0.5, this.sfxGain);
+    this.spawnNoise(now + 0.07, 0.2, 'bandpass', 900, 380, 1.2, 0.14, this.sfxGain);
+  }
+
+  /** A cursed lid lifting: a cluster that never settles. */
+  public playChestOpen(): void {
+    if (!this.canPlay('chest_open', 200) || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.spawnNoise(now, 0.5, 'bandpass', 240, 720, 3, 0.26, this.sfxGain);
+    [146.83, 207.65, 311.13, 440, 622.25].forEach((f, i) => {
+      this.tone(now + i * 0.06, 1.25 - i * 0.1, i % 2 ? 'sine' : 'triangle', f * 0.97, f, 0.13, { attack: 0.14 });
+    });
+  }
+
+  /** A blow stopped dead by a raised shield. */
+  public playGuard(): void {
+    if (!this.canPlay('guard', 60) || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.spawnNoise(now, 0.06, 'bandpass', 1900, 900, 1.6, 0.34, this.sfxGain);
+    this.tone(now, 0.13, 'sine', 170, 70, 0.34);
+    for (const [f, peak] of [[392, 0.2], [587, 0.14], [935, 0.08]] as const) this.tone(now, 0.3, 'triangle', f * 1.02, f, peak);
+  }
+
+  public playBulletCut(): void {
+    if (!this.canPlay('bullet_cut', 40) || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const drift = 0.95 + Math.random() * 0.1;
+    this.spawnNoise(now, 0.04, 'highpass', 6000, 4400, 1, 0.24, this.sfxGain);
+    this.tone(now, 0.11, 'sine', 3100 * drift, 3900 * drift, 0.1, { attack: 0.002 });
+  }
+
+  public playObjective(won: boolean): void {
+    if (!this.canPlay('objective', 300) || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = won ? [587.33, 880, 1174.66] : [311.13, 233.08];
+    notes.forEach((f, i) => {
+      this.tone(now + i * 0.085, 0.6, 'sine', f, f, 0.17);
+      this.tone(now + i * 0.085, 0.3, 'triangle', f * 2, f * 2, 0.05);
+    });
+  }
+
+  /** A shield bursting like thick glass. */
+  public playShieldBreak(): void {
+    if (!this.canPlay('shield_break', 80) || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.tone(now, 0.22, 'sine', 210, 52, 0.45);
+    this.spawnNoise(now, 0.05, 'highpass', 2600, 5200, 1, 0.46, this.sfxGain);
+    for (let i = 0; i < 7; i++) {
+      const t = now + 0.012 + i * 0.024 + Math.random() * 0.012;
+      this.tone(t, 0.16, 'sine', 2300 + Math.random() * 2600, 2100, 0.1 - i * 0.009, { attack: 0.001 });
+    }
+  }
+
+  /** One blow of a Bloodmoon art; the last one lands hardest. */
+  public playUltStrike(weaponId: WeaponId, final: boolean): void {
+    if (!this.canPlay('ult_strike', 50) || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    if (final) {
+      this.tone(now, 0.6, 'sine', weaponId === 'scythe' ? 120 : 165, 28, 0.62);
+      this.spawnNoise(now, 0.34, 'bandpass', 2600, 300, 1.2, 0.5, this.sfxGain);
+      for (const f of [196, 293.66, 466.16]) this.tone(now, 0.8, 'triangle', f * 1.01, f, 0.13);
+    } else if (weaponId === 'daggers') {
+      this.spawnNoise(now, 0.07, 'bandpass', 5200, 2100, 2.4, 0.24, this.sfxGain);
+    } else {
+      this.spawnNoise(now, 0.1, 'bandpass', 3600, 1100, 2.6, 0.34, this.sfxGain);
+      this.tone(now, 0.24, 'sine', 2100 + Math.random() * 240, 1980, 0.11);
+    }
+  }
+
+  /** Leather on wet stone; quiet enough to be felt rather than heard. */
+  public playFootstep(): void {
+    if (!this.canPlay('footstep', 140) || !this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const drift = 0.85 + Math.random() * 0.3;
+    this.spawnNoise(now, 0.055, 'lowpass', 560 * drift, 170, 0.8, 0.075, this.sfxGain);
+    this.spawnNoise(now + 0.012, 0.03, 'bandpass', 2400 * drift, 1500, 1.4, 0.018, this.sfxGain);
+  }
+
+  /** Cards sliding onto the table, one after the other. */
+  public playCardDeal(count = 3): void {
+    if (!this.canPlay('card_deal', 200) || !this.ctx || !this.sfxGain) return;
+    for (let i = 0; i < count; i++) {
+      const t = this.ctx.currentTime + 0.05 + i * 0.09;
+      this.spawnNoise(t, 0.07, 'bandpass', 2000 + i * 260, 4200, 1.1, 0.11, this.sfxGain);
+      this.tone(t + 0.05, 0.05, 'sine', 190, 110, 0.1);
+    }
+  }
+
+  public playCardFlip(): void {
+    if (!this.canPlay('card_flip', 70) || !this.ctx || !this.sfxGain) return;
+    this.spawnNoise(this.ctx.currentTime, 0.045, 'bandpass', 3200, 5200, 1.2, 0.08, this.sfxGain);
   }
 
   /**
@@ -854,7 +1014,8 @@ export class CombatAudioSynth {
       const ev = events[i];
       switch (ev.type) {
         case 'slash':
-          this.playSlash(ev.comboStep, ev.weaponId);
+          this.weapon = ev.weaponId;
+          this.playSlash(ev.comboStep, ev.weaponId, ev.dashStrike);
           break;
         case 'hit':
           this.playHit(false, ev.element);
@@ -864,9 +1025,10 @@ export class CombatAudioSynth {
           break;
         case 'parry':
           this.playParry();
+          this.duck();
           break;
         case 'guard':
-          this.playHit(false, 'frost');
+          this.playGuard();
           break;
         case 'blink':
           this.playDash();
@@ -876,6 +1038,7 @@ export class CombatAudioSynth {
           break;
         case 'perfect_dodge':
           this.playPerfectDodge();
+          this.duck();
           break;
         case 'dash':
           this.playDash();
@@ -902,13 +1065,22 @@ export class CombatAudioSynth {
           this.playEnemyDie(ev.isBoss);
           break;
         case 'wall_slam':
-          this.playHit(true, undefined);
+          this.playWallSlam();
           break;
         case 'bullet_cut':
-          this.playHit(false, 'frost');
+          this.playBulletCut();
           break;
         case 'chest_open':
-          this.playExplosion();
+          this.playChestOpen();
+          break;
+        case 'objective':
+          this.playObjective(ev.won);
+          break;
+        case 'shield_break':
+          this.playShieldBreak();
+          break;
+        case 'ult_strike':
+          this.playUltStrike(ev.weaponId, ev.final);
           break;
         case 'player_hit':
           this.playPlayerHit(ev.blockedByShield);
@@ -965,7 +1137,24 @@ export class CombatAudioSynth {
     this.bgmMode = 'none';
   }
 
+  /** A step for every stride the hero really takes. */
+  private walk(s: RenderSnapshot): void {
+    const p = s.player;
+    const from = this.lastStep;
+    const moved = from ? Math.hypot(p.x - from.x, p.y - from.y) : 0;
+    const quiet = s.phase !== 'playing' || p.dashTimer > 0 || p.burrowState !== 'none' || !p.alive || moved > 60;
+    let walked = quiet || !from ? 0 : from.walked + moved;
+    if (walked > STRIDE) {
+      walked -= STRIDE;
+      this.playFootstep();
+    }
+    this.lastStep = { x: p.x, y: p.y, walked };
+  }
+
   public syncBgmWithSnapshot(snapshot: RenderSnapshot): void {
+    this.act = snapshot.act;
+    this.setMuffled(snapshot.phase === 'paused' || snapshot.phase === 'draft' || snapshot.phase === 'shop');
+    this.walk(snapshot);
     if (snapshot.phase === 'title') {
       this.setBgmMode('title');
     } else if (snapshot.phase === 'victory' || snapshot.phase === 'game_over') {
@@ -1068,21 +1257,22 @@ export class CombatAudioSynth {
     }
 
     // 2. Driving Synthwave Sawtooth Bass Ostinato
-    const bassFreq = bassPattern[step];
+    const act = ACT_TONES[mode === 'title' ? 1 : this.act];
+    const bassFreq = (act.bend[bassPattern[step]] ?? bassPattern[step]) * act.shift;
     if (bassFreq > 0 && (mode !== 'title' || step % 4 === 0)) {
       const osc = this.ctx.createOscillator();
-      osc.type = mode === 'title' ? 'triangle' : 'sawtooth';
+      osc.type = mode === 'title' ? 'triangle' : act.wave;
       osc.frequency.setValueAtTime(bassFreq, time);
 
       const lp = this.ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(mode === 'eclipse' ? 620 : mode === 'boss' ? 520 : 380, time);
+      lp.frequency.setValueAtTime((mode === 'eclipse' ? 620 : mode === 'boss' ? 520 : 380) * act.open, time);
       lp.frequency.exponentialRampToValueAtTime(130, time + stepDur * 1.4);
       lp.Q.value = 3.5;
 
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.0001, time);
-      g.gain.linearRampToValueAtTime(mode === 'title' ? 0.2 : 0.28, time + 0.008);
+      g.gain.linearRampToValueAtTime(mode === 'title' ? 0.2 : act.wave === 'square' ? 0.2 : 0.28, time + 0.008);
       g.gain.exponentialRampToValueAtTime(0.0001, time + stepDur * (mode === 'title' ? 3.2 : 1.5));
 
       osc.connect(lp);
@@ -1096,7 +1286,7 @@ export class CombatAudioSynth {
     if ((mode === 'boss' || mode === 'eclipse') && step % 2 === 0) {
       const arpScale = [293.66, 311.13, 349.23, 440.0, 466.16, 587.33];
       const arpIdx = (step / 2 + (step >= 16 ? 2 : 0)) % arpScale.length;
-      const freq = arpScale[arpIdx] * (mode === 'eclipse' && step % 8 === 0 ? 2 : 1);
+      const freq = arpScale[arpIdx] * act.shift * (mode === 'eclipse' && step % 8 === 0 ? 2 : 1);
 
       const lead = this.ctx.createOscillator();
       lead.type = 'square';
@@ -1129,5 +1319,7 @@ export class CombatAudioSynth {
     this.masterGain = null;
     this.sfxGain = null;
     this.bgmGain = null;
+    this.duckGain = null;
+    this.bgmFilter = null;
   }
 }

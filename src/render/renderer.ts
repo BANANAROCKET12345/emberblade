@@ -149,8 +149,6 @@ export class ArenaRenderer implements GameRenderer {
   private lastPlayerPos: Vec2 | null = null;
 
   // Smooth fade for diegetic ground-chalk control hints in Room 1
-  private hintAlpha = 1;
-  private showHints = true;
 
   // Mobile/touch readability, reduced-motion preference & auto-aim reticle state
   private mobileMode = false;
@@ -252,12 +250,6 @@ export class ArenaRenderer implements GameRenderer {
 
   public setSettings(settings: Partial<GameSettings>): void {
     this.vfx.applySettings(settings);
-    if (typeof settings.showHints === 'boolean') {
-      this.showHints = settings.showHints;
-      if (!this.showHints) {
-        this.hintAlpha = 0;
-      }
-    }
   }
 
   public setMobileMode(enabled: boolean): void {
@@ -317,7 +309,6 @@ export class ArenaRenderer implements GameRenderer {
 
   public resetEffects(): void {
     this.vfx.reset();
-    this.hintAlpha = this.showHints ? 1 : 0;
     this.autoAimTarget = null;
     this.pointerArenaPos = null;
     this.hitConfirmTimer = 0;
@@ -881,69 +872,6 @@ export class ArenaRenderer implements GameRenderer {
     ctx.strokeStyle = 'rgba(244, 237, 226, 0.095)';
     ctx.lineWidth = 1;
     ctx.strokeRect(wall - 4, topWall - 4, W - wall * 2 + 8, H - topWall - wall + 8);
-  }
-
-  private drawGroundHints(ctx: CanvasRenderingContext2D, snapshot: RenderSnapshot): void {
-    if (
-      !this.showHints ||
-      snapshot.act !== 1 ||
-      snapshot.roomInAct !== 1 ||
-      snapshot.arena.isBossArena ||
-      snapshot.roomCleared ||
-      snapshot.doorsOpen ||
-      this.hintAlpha <= 0.02
-    ) {
-      return;
-    }
-    const cx = ARENA_WIDTH * 0.5;
-
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    if (this.mobileMode) {
-      // Crisp, larger mobile-friendly ground chalk hints (readable even on 360-390px phones)
-      const y = 506;
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(10, 7, 7, 0.85)';
-
-      ctx.globalAlpha = this.hintAlpha * 0.72;
-      ctx.font = '800 19px "Noto Sans SC", system-ui, sans-serif';
-      ctx.lineWidth = 4.5;
-      const line1 = '左下摇杆移动 · 右下斩击弹反 / 潜地破土 / 闪避';
-      ctx.strokeText(line1, cx, y);
-      ctx.fillStyle = PALETTE.ivory;
-      ctx.fillText(line1, cx, y);
-
-      ctx.globalAlpha = this.hintAlpha * 0.62;
-      ctx.font = '700 14.5px "Noto Sans SC", system-ui, sans-serif';
-      ctx.lineWidth = 3.6;
-      const line2 = '挥斩血红弹幕触发 3× 弹反 · 清场后步入上方传送门';
-      ctx.strokeText(line2, cx, y + 26);
-      ctx.fillStyle = PALETTE.gold;
-      ctx.fillText(line2, cx, y + 26);
-    } else {
-      const y = 516;
-      ctx.globalAlpha = this.hintAlpha * 0.42;
-      // Subtle bone-ivory chalk inscriptions etched onto the basalt stones
-      ctx.font = '700 12px "Noto Sans SC", system-ui, sans-serif';
-      ctx.fillStyle = PALETTE.ivoryMuted;
-      ctx.fillText(
-        'WASD 移动   ·   左键 / J 斩击弹反   ·   右键 / K 潜地破土   ·   SPACE 幻影冲刺   ·   Q 血月奥义',
-        cx,
-        y,
-      );
-
-      ctx.font = '600 10.5px "Cinzel", "Noto Sans SC", sans-serif';
-      ctx.fillStyle = PALETTE.gold;
-      ctx.globalAlpha = this.hintAlpha * 0.34;
-      ctx.fillText(
-        'TIP: 挥斩击中血红弹幕触发 3× 弹反  ·  清场后步入上方双传送门选择神佑',
-        cx,
-        y + 20,
-      );
-    }
-    ctx.restore();
   }
 
   private drawPortalDoor(
@@ -2332,16 +2260,6 @@ export class ArenaRenderer implements GameRenderer {
       this.dashIndicatorAlpha = 0;
     }
 
-    // Smoothly fade Room 1-1 ground chalk hints in/out; hide immediately when hints disabled, in later/boss rooms, or once doors open
-    const isRoom1Tutorial =
-      snapshot.act === 1 && snapshot.roomInAct === 1 && !snapshot.arena.isBossArena;
-    if (!this.showHints || !isRoom1Tutorial || snapshot.roomCleared || snapshot.doorsOpen) {
-      this.hintAlpha = 0;
-    } else {
-      const targetHint = snapshot.showGroundHints && snapshot.phase === 'playing' ? 1 : 0;
-      this.hintAlpha += (targetHint - this.hintAlpha) * Math.min(1, safeDt * 4.5);
-    }
-
     const ctx = this.ctx;
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -2374,9 +2292,6 @@ export class ArenaRenderer implements GameRenderer {
 
     // 1.5. Shallow Blood-Water Puddles & Polished Obsidian Altar with Real-Time Planar Reflections & Ripples
     this.drawPuddlesAndReflections(ctx, snapshot, time);
-
-    // 2. Room 1 Diegetic Ground-Chalk Control Hints
-    this.drawGroundHints(ctx, snapshot);
 
     // 3. Persistent Floor Decals (scorch marks, slash grooves, craters, blood marks)
     this.vfx.renderFloorLayer(ctx, snapshot.decals);

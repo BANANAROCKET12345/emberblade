@@ -1,4 +1,4 @@
-import { PALETTE, WeaponDef, WeaponId, WeaponModDef } from '../types';
+import { ComboStepDef, PALETTE, WeaponDef, WeaponId, WeaponModDef } from '../types';
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   katana: {
@@ -27,7 +27,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     burrowDamage: 34,
     burrowStun: 0.85,
     ultName: '血月居合 · 残影八斩',
-    ultDescription: '瞬发大范围血月圆斩，清空周围敌方弹幕并造成毁灭性多段暴击。',
+    ultDescription: '弹开周围弹幕，残影连闪六次斩向附近的敌人，最后一记圆斩收尾。',
     ultDamage: 145,
     ultRadius: 215,
     combo: [
@@ -112,7 +112,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     burrowDamage: 28,
     burrowStun: 0.75,
     ultName: '风雷千刃风暴',
-    ultDescription: '化作高速刀刃旋风，撕裂半径内所有敌人并弹反全部来袭弹幕。',
+    ultDescription: '化作刀刃旋风近两秒：移速暴涨，持续切割身边的敌人并弹反弹幕，落雷相随。',
     ultDamage: 135,
     ultRadius: 195,
     combo: [
@@ -198,7 +198,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     burrowDamage: 48,
     burrowStun: 1.15,
     ultName: '焚世死神大镰',
-    ultDescription: '引爆超巨型熔岩镰环，重创全屏近中距目标并留下炙热焦土。',
+    ultDescription: '巨镰旋起引力，把敌人拖到身前，再以一记重斩砸落，震晕并留下焦土。',
     ultDamage: 175,
     ultRadius: 245,
     combo: [
@@ -350,12 +350,12 @@ export const WEAPON_MODS: WeaponModDef[] = [
     weaponId: 'any',
     name: '陨铁精锻',
     nameEn: 'METEOR TEMPER',
-    description: '所有武器斩击基础伤害 +25%，斩击范围 +16%，击退力更强。',
+    description: '所有武器斩击基础伤害 +25%，斩击范围 +16%，击退力 +40%。',
     shortStat: '全斩击伤害+25% · 范围+16%',
     icon: 'anvil',
     accent: PALETTE.gold,
     tag: '通用锻造',
-    effects: { meleeDamageMult: 1.25, meleeRangeMult: 1.16 },
+    effects: { meleeDamageMult: 1.25, meleeRangeMult: 1.16, knockbackMult: 1.4 },
   },
   {
     id: 'forge_any_burrow_core',
@@ -382,6 +382,30 @@ export const WEAPON_MODS: WeaponModDef[] = [
     effects: { critChanceBonus: 0.15, critUltChargeBonus: 10 },
   },
 ];
+
+/** The cut out of a dash: quicker than the first strike, and longer and wider. */
+const DASH_STRIKES = Object.fromEntries(Object.values(WEAPONS).map((w): [WeaponId, ComboStepDef] => {
+  const [first, second] = w.combo;
+  return [w.id, {
+    ...first,
+    name: '冲刺斩',
+    windup: 0.025,
+    active: first.active * 1.3,
+    recovery: second.recovery * 0.9,
+    arcSpan: Math.max(first.arcSpan, Math.PI * 0.8),
+    range: first.range * 1.28,
+    damage: Math.round(first.damage * 1.6),
+    lungeSpeed: 620,
+    lungeDuration: 0.1,
+    knockback: first.knockback * 1.5,
+    hitstop: first.hitstop + 0.012,
+    critBonus: first.critBonus + 0.1,
+  }];
+})) as Record<WeaponId, ComboStepDef>;
+
+export function getDashStrike(id: WeaponId): ComboStepDef {
+  return DASH_STRIKES[id];
+}
 
 export function getWeaponDef(id: WeaponId): WeaponDef {
   return WEAPONS[id];

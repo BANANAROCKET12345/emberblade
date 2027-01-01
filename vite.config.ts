@@ -9,9 +9,17 @@ export default defineConfig(({ mode }) => ({
     // The standalone page carries its fonts inside the stylesheet
     ...(mode === 'singlefile' && { assetsInlineLimit: 1_000_000 }),
     target: 'es2022',
-    // The renderer chunk is mostly Three.js and is loaded separately on purpose
     chunkSizeWarningLimit: 800,
-    rollupOptions: { output: { inlineDynamicImports: mode === 'singlefile' } },
+    rollupOptions: {
+      output:
+        mode === 'singlefile'
+          ? { inlineDynamicImports: true }
+          : {
+              // Three.js changes far less often than the game, so returning players keep it cached
+              manualChunks: (id) =>
+                !id.includes('node_modules/three') ? undefined : id.includes('/examples/jsm/') ? 'three-addons' : 'three',
+            },
+    },
   },
   server: {
     port: 5173,

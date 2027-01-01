@@ -5,6 +5,9 @@ export const PX = 40;
 export const HALF_W = ARENA_WIDTH / 2 / PX;
 export const HALF_D = ARENA_HEIGHT / 2 / PX;
 
+/** Height at which blows and shots meet bodies; the mouse aims in this plane. */
+export const AIM_HEIGHT = 0.55;
+
 export const wx = (x: number): number => (x - ARENA_WIDTH / 2) / PX;
 export const wz = (y: number): number => (y - ARENA_HEIGHT / 2) / PX;
 export const wl = (len: number): number => len / PX;

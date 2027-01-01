@@ -467,7 +467,7 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms,
         if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(0.0, 0.07, vCut))*step(vCut, 0.5);
         if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`)
       .replace('#include <opaque_fragment>', `float facing = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
-        outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*pow(1.0 - facing, 3.0)*(0.5 + metalnessFactor*0.7);
+        outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*pow(1.0 - facing, 2.6)*(0.8 + metalnessFactor*0.7);
         outgoingLight = mix(outgoingLight, uFlashColor*0.95, uFlash);
         #include <opaque_fragment>`);
   };

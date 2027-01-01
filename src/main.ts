@@ -7,8 +7,7 @@ import { WEAPON_LIST } from './data/weapons';
 import { GameController } from './engine/gameController';
 import { GamepadInput, PadFrame, rumble } from './input/gamepad';
 import { navigateMenu } from './input/menuNav';
-import { GameRenderer } from './render/gameRenderer';
-import { ArenaRenderer, AutoAimTarget } from './render/renderer';
+import type { AimTarget, GameRenderer } from './render/gameRenderer';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
@@ -39,6 +38,26 @@ function setBootProgress(done: number): void {
   document.getElementById('boot-bar')?.style.setProperty('transform', `scaleX(${done})`);
 }
 
+/** The Canvas 2D renderer is a second copy of every effect, so it is only fetched when it is needed. */
+async function createFallback(canvas: HTMLCanvasElement): Promise<GameRenderer> {
+  const { ArenaRenderer } = await import('./render/renderer');
+  return new ArenaRenderer(canvas);
+}
+
+/** Stands in for the moment between losing the GPU and the 2D renderer arriving. */
+const idleRenderer: GameRenderer = {
+  resize: () => undefined,
+  clientToArena: () => ({ x: ARENA_WIDTH / 2, y: ARENA_HEIGHT / 2 }),
+  setSettings: () => undefined,
+  setMobileMode: () => undefined,
+  setAutoAimTarget: () => undefined,
+  setPointerArenaPos: () => undefined,
+  ingestEvents: () => undefined,
+  resetEffects: () => undefined,
+  render: () => undefined,
+  destroy: () => undefined,
+};
+
 /** Prefers the WebGL 2 renderer and falls back to Canvas 2D when it is unavailable. */
 async function createRenderer(
   canvas: HTMLCanvasElement,
@@ -64,7 +83,7 @@ async function createRenderer(
       console.info('3D renderer unavailable, using Canvas 2D:', err);
     }
   }
-  return new ArenaRenderer(canvas);
+  return createFallback(canvas);
 }
 
 /** Waits briefly for the lettering, so neither the title nor the canvas labels swap typeface in view. */
@@ -162,10 +181,13 @@ async function bootstrap(): Promise<void> {
       // The GPU context was lost: carry on in 2D rather than freezing the run
       renderer.destroy();
       document.documentElement.dataset.render = '2d';
-      renderer = new ArenaRenderer(canvas);
-      renderer.setSettings(controller.getSettings());
-      renderer.setMobileMode(isMobileMode);
-      renderer.resize();
+      renderer = idleRenderer;
+      void createFallback(canvas).then((flat) => {
+        renderer = flat;
+        renderer.setSettings(controller.getSettings());
+        renderer.setMobileMode(isMobileMode);
+        renderer.resize();
+      });
     },
   );
   hideCombatUi();
@@ -273,6 +295,7 @@ async function bootstrap(): Promise<void> {
         renderer.setPointerArenaPos(null);
         canvas.classList.remove('hide-cursor');
       }
+      if (nextPhase === 'draft') audio.playCardDeal();
       lastObservedPhase = nextPhase;
     }
   };
@@ -306,7 +329,8 @@ async function bootstrap(): Promise<void> {
         '.btn:not(:disabled), .weapon-card, .tarot, .shop-offer-card:not(:disabled), .door-choice-btn',
       );
       if (interactive && !interactive.contains(e.relatedTarget as Node | null)) {
-        audio.playUiHover();
+        if (interactive.classList.contains('tarot')) audio.playCardFlip();
+        else audio.playUiHover();
       }
     },
     { passive: true },
@@ -476,8 +500,8 @@ async function bootstrap(): Promise<void> {
   // ==================== INPUT STATE ====================
   const pressedKeys = new Set<string>();
 
-  let mouseAimX = ARENA_WIDTH * 0.5;
-  let mouseAimY = ARENA_HEIGHT * 0.35;
+  /** Where the mouse is on screen; the camera moves under it, so the target is worked out every frame. */
+  let mouseClient: { x: number; y: number } | null = null;
   let useAimVector = false;
   let aimVecX = 0;
   let aimVecY = -1;
@@ -561,8 +585,12 @@ async function bootstrap(): Promise<void> {
 
   window.addEventListener('blur', clearTransientInputs);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      clearTransientInputs();
+    audio.setBackground(document.hidden);
+    if (!document.hidden) return;
+    clearTransientInputs();
+    if (controller.getSnapshot().phase === 'playing' && !overlays.isDialogOpen()) {
+      controller.setPaused(true);
+      syncAll();
     }
   });
 
@@ -578,9 +606,7 @@ async function bootstrap(): Promise<void> {
         touchLocked = false;
         syncMobileMode();
       }
-      const pos = renderer.clientToArena(e.clientX, e.clientY);
-      mouseAimX = pos.x;
-      mouseAimY = pos.y;
+      mouseClient = { x: e.clientX, y: e.clientY };
       useAimVector = false;
       if (controller.getSnapshot().phase === 'playing') {
         hasMouseMovedInCombat = true;
@@ -601,9 +627,7 @@ async function bootstrap(): Promise<void> {
     lastInputWasMouse = true;
     hasMouseMovedInCombat = true;
 
-    const pos = renderer.clientToArena(e.clientX, e.clientY);
-    mouseAimX = pos.x;
-    mouseAimY = pos.y;
+    mouseClient = { x: e.clientX, y: e.clientY };
     useAimVector = false;
 
     if (e.button === 0) {
@@ -621,6 +645,8 @@ async function bootstrap(): Promise<void> {
     if (e.button === 0) mouseAttackHeld = false;
     if (e.button === 2) mouseBurrowHeld = false;
   });
+
+  const leaveShop = (): void => document.getElementById('btn-shop-leave')?.click();
 
   // Keyboard Controls
   window.addEventListener('keydown', (e) => {
@@ -641,6 +667,12 @@ async function bootstrap(): Promise<void> {
     }
 
     const ui = controller.getUIState();
+
+    if (code === 'Escape' && !e.repeat && ui.phase === 'shop') {
+      e.preventDefault();
+      leaveShop();
+      return;
+    }
 
     // Pause toggle via Esc or P
     if (code === 'Escape' || (!e.repeat && code === 'KeyP')) {
@@ -939,7 +971,7 @@ async function bootstrap(): Promise<void> {
     aimX: number;
     aimY: number;
     useAimVector: boolean;
-    reticleTarget: AutoAimTarget | null;
+    reticleTarget: AimTarget | null;
   } => {
     const px = snap.player.x;
     const py = snap.player.y;
@@ -994,7 +1026,7 @@ async function bootstrap(): Promise<void> {
     }
 
     if (parryTarget) {
-      const reticleTarget: AutoAimTarget = {
+      const reticleTarget: AimTarget = {
         x: parryTarget.x,
         y: parryTarget.y,
         kind: 'projectile',
@@ -1075,6 +1107,7 @@ async function bootstrap(): Promise<void> {
       return;
     }
     const inMenu = navigateMenu(pad, () => {
+      if (phase === 'shop') leaveShop();
       if (phase === 'paused') {
         controller.setPaused(false);
         syncAll();
@@ -1120,8 +1153,9 @@ async function bootstrap(): Promise<void> {
       mouseAttackHeld || keyAttackHeld || touchAttackHeld || (padLive && pad.attackHeld);
     const wantsAttack = attackJustPressed || attackHeld;
 
-    let aimX = useAimVector ? aimVecX : mouseAimX;
-    let aimY = useAimVector ? aimVecY : mouseAimY;
+    const mouseAim = mouseClient ? renderer.clientToArena(mouseClient.x, mouseClient.y) : { x: ARENA_WIDTH * 0.5, y: ARENA_HEIGHT * 0.35 };
+    let aimX = useAimVector ? aimVecX : mouseAim.x;
+    let aimY = useAimVector ? aimVecY : mouseAim.y;
     let resolvedUseAimVec = useAimVector;
 
     const snap = controller.getSnapshot();
@@ -1151,7 +1185,7 @@ async function bootstrap(): Promise<void> {
       setParryWindowCue(isMobileMode && assisted.reticleTarget?.kind === 'projectile');
     } else if (!isMobileMode && isPlaying && hasMouseMovedInCombat) {
       renderer.setAutoAimTarget(null);
-      renderer.setPointerArenaPos({ x: mouseAimX, y: mouseAimY });
+      renderer.setPointerArenaPos(mouseAim);
       canvas.classList.add('hide-cursor');
       setParryWindowCue(false);
     } else {
