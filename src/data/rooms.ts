@@ -8,6 +8,18 @@ export interface RoomPlan {
   pool: EnemyArchetypeId[];
 }
 
+/** Fights per act before its boss; the boss waits in the room after them. */
+export const ROOMS_PER_ACT = 6;
+export const BOSS_ROOM = ROOMS_PER_ACT + 1;
+/** Halfway through the act a champion blocks the road. */
+export const CHAMPION_ROOM = 4;
+export const CHAMPIONS: Record<1 | 2 | 3, { defId: EnemyArchetypeId; hp: number }> = {
+  1: { defId: 'crusher', hp: 2000 },
+  2: { defId: 'warden', hp: 2600 },
+  3: { defId: 'wraith', hp: 2900 },
+};
+export const RITUAL_PILLARS = 3;
+
 export const SURVIVE_SECONDS = 32;
 export const BOUNTY_SECONDS = 24;
 /** Every kill in a survival room takes this much off the timer, so attacking beats hiding. */
@@ -18,6 +30,8 @@ export const OBJECTIVE_META: Record<RoomObjectiveKind, { name: string; brief: st
   survive: { name: '血月围城', brief: '撑到月落，每次击杀都会加快月落', icon: 'hourglass' },
   bounty: { name: '悬赏猎杀', brief: '限时击杀被标记的目标，赢取重金', icon: 'target' },
   cursed: { name: '诅咒宝箱', brief: '肃清后可斩开宝箱：击败伏兵，多得一份神佑', icon: 'chest' },
+  ritual: { name: '破阵', brief: '斩碎三座祭坛，敌人才会停止涌来', icon: 'eclipse' },
+  champion: { name: '先锋', brief: '击败先锋，多得一份神佑', icon: 'skull' },
 };
 
 /** How much of a wave's budget one enemy uses. */
@@ -79,12 +93,14 @@ function buildWave(pool: EnemyArchetypeId[], budget: number, rnd: () => number, 
   return [...counts].map(([defId, count]) => ({ defId, count, ...(eliteChance > 0 ? { eliteChance } : {}) }));
 }
 
-/** The special rooms of an act: two of its three fights ask for something other than a clean sweep. */
+/** Every objective comes up once per act, in an order that changes from run to run. */
 function objectiveFor(act: 1 | 2 | 3, room: number, seed: number, loop: number): RoomObjectiveKind {
-  const kinds = mix<RoomObjectiveKind>(['survive', 'bounty', 'cursed'], seededRandom(seed, loop, act, 77));
-  if (act === 1 && loop === 0) return room === 1 ? 'purge' : kinds[room - 2];
-  const purgeRoom = 1 + Math.floor(seededRandom(seed, loop, act, 78)() * 3);
-  return room === purgeRoom ? 'purge' : kinds[room - 1];
+  if (room === CHAMPION_ROOM) return 'champion';
+  const slot = room < CHAMPION_ROOM ? room - 1 : room - 2;
+  const kinds = mix<RoomObjectiveKind>(['survive', 'bounty', 'cursed', 'ritual'], seededRandom(seed, loop, act, 77));
+  const purgeSlot = act === 1 && loop === 0 ? 0 : Math.floor(seededRandom(seed, loop, act, 78)() * (ROOMS_PER_ACT - 1));
+  kinds.splice(purgeSlot, 0, 'purge');
+  return kinds[slot];
 }
 
 /**
@@ -92,11 +108,11 @@ function objectiveFor(act: 1 | 2 | 3, room: number, seed: number, loop: number):
  * run meets the fight it left. Seed 0 (saves from older versions) keeps the hand-written waves.
  */
 export function planRoom(act: 1 | 2 | 3, roomInAct: number, seed: number, loop: number): RoomPlan {
-  const table = getRoomWaveTable(act, roomInAct);
-  const room = table.roomInAct;
+  const room = Math.max(1, Math.min(ROOMS_PER_ACT, roomInAct));
+  const table = getRoomWaveTable(act, Math.ceil(room / 2));
   const pool = [
     ...new Set(
-      ROOM_WAVE_TABLES.filter((t) => t.act === act && (act > 1 || t.roomInAct <= room)).flatMap((t) =>
+      ROOM_WAVE_TABLES.filter((t) => t.act === act && (act > 1 || t.roomInAct <= table.roomInAct)).flatMap((t) =>
         t.waves.flat().map((w) => w.defId),
       ),
     ),
@@ -109,10 +125,15 @@ export function planRoom(act: 1 | 2 | 3, roomInAct: number, seed: number, loop: 
   const budget = table.waves.reduce((sum, w) => sum + entriesCost(w), 0) * (1.55 + 0.15 * act);
   const elite = Math.max(0, ...table.waves.flat().map((w) => w.eliteChance ?? 0)) * 0.6;
 
-  if (objective === 'survive') return { objective, waves: [buildWave(pool, budget * 0.34, rnd, 0)], pool };
+  if (objective === 'survive' || objective === 'ritual') return { objective, waves: [buildWave(pool, budget * 0.34, rnd, 0)], pool };
+  if (objective === 'champion') {
+    const light = mix(pool.filter((t) => !HEAVY.has(t)), rnd)[0] ?? 'thrall';
+    return { objective, waves: [[{ defId: CHAMPIONS[act].defId, count: 1 }, { defId: light, count: 2 }]], pool };
+  }
   // Bounty rooms carry a tough target, cursed rooms can add an ambush: their own waves are lighter
   const share = objective === 'purge' ? 1 : objective === 'bounty' ? 0.78 : 0.88;
-  const long = objective === 'purge' || act > 1;
-  const waves = !long ? [0.46, 0.54] : objective === 'purge' && act > 1 ? [0.22, 0.24, 0.26, 0.28] : [0.3, 0.33, 0.37];
+  // More waves rather than tougher ones: the fight lasts without turning enemies into sponges
+  const early = act === 1 && room < 3 && loop === 0;
+  const waves = early ? [0.46, 0.54] : objective === 'purge' ? [0.3, 0.32, 0.34, 0.38] : [0.38, 0.41, 0.46];
   return { objective, waves: waves.map((w) => buildWave(pool, budget * share * w, rnd, elite)), pool };
 }

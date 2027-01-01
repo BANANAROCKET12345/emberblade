@@ -1,4 +1,5 @@
-import { UPGRADES } from '../data/upgrades';
+import { BOSS_ROOM } from '../data/rooms';
+import { MAX_MOON_TIER, UPGRADES } from '../data/upgrades';
 import {
   DoorRewardType,
   GameSettings,
@@ -17,7 +18,8 @@ const KEYS = {
   SAVED_RUN: 'emberblade_saved_run_v1',
 } as const;
 
-const SAVE_VERSION = 1;
+/** Version 1 had three fights per act and the boss in room 4. */
+const SAVE_VERSION = 2;
 
 const STYLE_ORDER: StyleRank[] = ['D', 'C', 'B', 'A', 'S', 'SSS'];
 
@@ -58,6 +60,8 @@ export function createDefaultMeta(): MetaProgress {
     ash: 0,
     upgrades: {},
     assistDeaths: 0,
+    moonTier: 0,
+    moonTierMax: 0,
   };
 }
 
@@ -256,14 +260,20 @@ export function loadMeta(): MetaProgress {
             kills: clampNum(rec.kills, 0, 0, 999999),
             durationSec: clampNum(rec.durationSec, 0, 0, 999999),
             ashEarned: clampNum(rec.ashEarned, 0, 0, 999999),
+            moonTier: clampNum(rec.moonTier, 0, 0, MAX_MOON_TIER),
           });
         }
       }
     }
 
+    // Players who had already won before moon tiers existed start with the first one open
+    const victories = clampNum(parsed.victories, 0, 0, 999999);
+    const moonTierMax = Math.max(victories > 0 ? 1 : 0, Math.floor(clampNum(parsed.moonTierMax, 0, 0, MAX_MOON_TIER)));
     return {
+      moonTierMax,
+      moonTier: Math.floor(clampNum(parsed.moonTier, 0, 0, moonTierMax)),
       totalRuns: clampNum(parsed.totalRuns, 0, 0, 999999),
-      victories: clampNum(parsed.victories, 0, 0, 999999),
+      victories,
       bestScore: clampNum(parsed.bestScore, 0, 0, 999999999),
       bestEndlessRoom: clampNum(parsed.bestEndlessRoom, 0, 0, 99999),
       totalKills: clampNum(parsed.totalKills, 0, 0, 99999999),
@@ -326,6 +336,7 @@ export function recordRunToMeta(meta: MetaProgress, rawRecord: RunRecord): MetaP
       meta.totalPerfectDodges + Math.max(0, record.perfectDodges - (prev?.perfectDodges ?? 0)),
     ash: meta.ash + Math.max(0, record.ashEarned - (prev?.ashEarned ?? 0)),
     endlessUnlocked: meta.endlessUnlocked || record.victory,
+    moonTierMax: record.victory ? Math.max(meta.moonTierMax, Math.min(MAX_MOON_TIER, (record.moonTier ?? 0) + 1)) : meta.moonTierMax,
     runHistory: [record, ...meta.runHistory.filter((r) => r.id !== record.id)].slice(0, 20),
   };
   saveMeta(next);
@@ -340,7 +351,7 @@ export function loadSavedRun(): SavedRunData | null {
     if (
       !parsed ||
       typeof parsed !== 'object' ||
-      parsed.version !== SAVE_VERSION ||
+      (parsed.version !== SAVE_VERSION && parsed.version !== 1) ||
       !isValidWeaponId(parsed.weaponId)
     ) {
       return null;
@@ -354,7 +365,7 @@ export function loadSavedRun(): SavedRunData | null {
       savedAt: clampNum(parsed.savedAt, Date.now(), 0, Number.MAX_SAFE_INTEGER),
       weaponId: parsed.weaponId,
       act,
-      roomInAct: Math.floor(clampNum(parsed.roomInAct, 1, 1, 4)),
+      roomInAct: parsed.version === 1 && (parsed.roomInAct ?? 1) >= 4 ? BOSS_ROOM : Math.floor(clampNum(parsed.roomInAct, 1, 1, BOSS_ROOM)),
       totalRoomIndex: clampNum(parsed.totalRoomIndex, 1, 1, 9999),
       endless: Boolean(parsed.endless),
       endlessLoop: clampNum(parsed.endlessLoop, 0, 0, 999),
@@ -396,6 +407,7 @@ export function loadSavedRun(): SavedRunData | null {
       doorRewards: parseDoorRewards(parsed.doorRewards),
       chest: parsed.chest === 'ready' || parsed.chest === 'won' || parsed.chest === 'done' ? parsed.chest : undefined,
       revivesLeft: Math.floor(clampNum(parsed.revivesLeft, 0, 0, 9)),
+      moonTier: Math.floor(clampNum(parsed.moonTier, 0, 0, MAX_MOON_TIER)),
     };
   } catch {
     return null;

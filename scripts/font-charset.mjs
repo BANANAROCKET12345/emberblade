@@ -11,7 +11,7 @@ for (const f of ['boons', 'weapons', 'enemies', 'upgrades', 'arenas', 'rooms']) 
   for (const m of src.matchAll(/\b(?:name|title|label|tag|playstyle|ultName|brief):\s*'([^']*)'/g)) take(m[1]);
 }
 for (const m of read('src/types.ts').matchAll(/\b(?:name|patron):\s*'([^']*)'/g)) take(m[1]);
-for (const f of ['src/engine/gameController.ts', 'src/engine/ai.ts', 'src/render3d/renderer3d.ts', 'src/render3d/overlay.ts']) {
+for (const f of ['src/engine/gameController.ts', 'src/engine/ai.ts', 'src/render3d/renderer3d.ts', 'src/render3d/killFx.ts', 'src/render3d/overlay.ts']) {
   for (const m of read(f).replace(/\/\/.*|\/\*[\s\S]*?\*\//g, '').matchAll(/'[^'\n]*'|`[^`]*`/g)) take(m[0]);
 }
 const page = read('index.html');

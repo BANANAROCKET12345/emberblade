@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AimTarget, GameRenderer } from '../render/gameRenderer';
+import { chainTitle, KILL_LOOKS, KillChain, KillFx } from './killFx';
 import { ARENA_HEIGHT, ARENA_WIDTH, CombatEvent, ElementId, EnemyInstance, GameSettings, PALETTE, QualityPreset, RenderSnapshot, Vec2 } from '../types';
 import { BurstOptions, CombatEffects } from './effects';
 import { Environment } from './environment';
@@ -69,7 +70,10 @@ export class Renderer3D implements GameRenderer {
   private readonly echo = new HeroModel(true);
   private readonly chest = new ChestModel();
   /** Force of recent killing blows, by enemy. */
-  private readonly flings = new Map<number, [number, number]>();
+  private readonly flings = new Map<number, Extract<CombatEvent, { type: 'enemy_die' }>>();
+  private kills!: KillFx;
+  private readonly chain = new KillChain();
+  private callout: { x: number; y: number; n: number } | null = null;
   private tier3 = 0;
 
   private tier: Tier = 'high';
@@ -217,6 +221,7 @@ export class Renderer3D implements GameRenderer {
       this.env.root.removeFromParent();
       this.fx.root.removeFromParent();
       this.env.dispose();
+      this.kills.dispose();
       this.fx.dispose();
       this.post.dispose();
       this.mirrorRT?.dispose();
@@ -225,6 +230,9 @@ export class Renderer3D implements GameRenderer {
     this.env = new Environment(q.texture, Math.min(8, this.gl.capabilities.getMaxAnisotropy()), q.lights);
     this.fx = new CombatEffects(this.env.noise, q.particles);
     this.fx.highContrast = this.settings.highContrastBullets;
+    this.kills = new KillFx(this.fx, this.env.noise);
+    this.fx.root.add(this.kills.root);
+    this.tuneKills();
     this.post = new PostPipeline(this.gl, this.env.noise, this.env.pillarBoxes, MOON, q);
     this.bloodMoon = new BloodMoon(this.env.noise);
     this.scene.add(this.env.root, this.fx.root, this.bloodMoon.root);
@@ -279,6 +287,7 @@ export class Renderer3D implements GameRenderer {
   setSettings(partial: Partial<GameSettings>): void {
     this.settings = { ...this.settings, ...partial };
     this.fx.highContrast = this.settings.highContrastBullets;
+    this.tuneKills();
     this.overlay.showHints = this.settings.showHints;
     this.overlay.showNumbers = this.settings.showDamageNumbers;
     if (partial.quality !== undefined) {
@@ -308,10 +317,12 @@ export class Renderer3D implements GameRenderer {
 
   resetEffects(): void {
     this.fx.clear();
+    this.kills.clear();
     this.overlay.clear();
     this.dying.forEach((m) => m.dispose());
     this.dying = [];
     this.trauma = this.punch = this.focusTimer = this.flashAmount = this.edgeAmount = this.aberration = 0;
+    this.chain.clear();
     this.hero.revive();
   }
 
@@ -325,6 +336,7 @@ export class Renderer3D implements GameRenderer {
     this.echo.dispose();
     this.chest.dispose();
     this.env.dispose();
+    this.kills.dispose();
     this.fx.dispose();
     this.post.dispose();
     this.mirrorRT?.dispose();
@@ -335,6 +347,11 @@ export class Renderer3D implements GameRenderer {
   }
 
   // ---------------------------------------------------------------- Events
+
+  private tuneKills(): void {
+    this.kills.amount = { high: 1, medium: 0.75, low: 0.45 }[this.tier] * (this.calmMotion ? 0.5 : 1);
+    this.kills.light = this.settings.reduceFlashes ? 0.35 : 1;
+  }
 
   private shake(amount: number): void {
     if (this.settings.screenShake) this.trauma = Math.min(1, this.trauma + amount);
@@ -375,7 +392,11 @@ export class Renderer3D implements GameRenderer {
   }
 
   ingestEvents(events: CombatEvent[]): void {
+    this.callout = null;
     for (const ev of events) this.ingest(ev);
+    const c = this.callout as { x: number; y: number; n: number } | null;
+    const title = c && chainTitle(c.n);
+    if (c && title) this.text(c.x, c.y, title, c.n >= 5 ? PALETTE.crimsonBright : PALETTE.gold, Math.min(28, 17 + c.n * 1.5), true, 0.85, 2.5);
   }
 
   private ingest(ev: CombatEvent): void {
@@ -477,7 +498,8 @@ export class Renderer3D implements GameRenderer {
         this.fx.addRing(ev.toX, ev.toY, 40, PALETTE.frost, 0.3);
         break;
       case 'revive':
-        this.hero.revive();
+        this.chain.clear();
+    this.hero.revive();
         this.shake(0.5);
         this.flash(PALETTE.gold, 0.6);
         this.glow(ev.x, ev.y, PALETTE.gold, 90);
@@ -527,16 +549,30 @@ export class Renderer3D implements GameRenderer {
           this.sparks(ev.x, ev.y, 46, PALETTE.gold, [3, 10], { lift: 7, life: [0.4, 1] });
         }
         break;
-      case 'enemy_die':
-        this.flings.set(ev.uid, [ev.vx, ev.vy]);
-        this.shake(ev.isBoss ? 0.8 : 0.16);
-        this.glow(ev.x, ev.y, ev.color, ev.isBoss ? 100 : 22);
-        this.fx.addRing(ev.x, ev.y, ev.isBoss ? 220 : 50, ev.color, ev.isBoss ? 0.7 : 0.28, 1.2);
-        this.sparks(ev.x, ev.y, ev.isBoss ? 90 : 20, ev.color, [2, ev.isBoss ? 14 : 7], { lift: 4, gravity: 3, life: [0.3, ev.isBoss ? 1.1 : 0.7] });
-        this.debris(ev.x, ev.y, ev.isBoss ? 40 : 12, '#3a302c', [1.5, 6]);
-        if (ev.isBoss) this.flash(PALETTE.gold, 0.5);
+      case 'enemy_die': {
+        this.flings.set(ev.uid, ev);
+        // Without a style nobody struck the blow: the room itself burned the body away
+        const style = ev.style ?? 'ember';
+        const hot = KILL_LOOKS[style].hot;
+        this.kills.kill({ x: ev.x, y: ev.y, style, angle: ev.angle ?? 0, cut: Boolean(ev.cut), elite: Boolean(ev.elite), boss: ev.isBoss, color: ev.color });
+        this.shake(ev.isBoss ? 0.8 : ev.elite ? 0.34 : 0.18);
+        this.glow(ev.x, ev.y, ev.isBoss ? ev.color : hot, ev.isBoss ? 100 : ev.elite ? 45 : 26);
+        this.fx.addRing(ev.x, ev.y, ev.isBoss ? 220 : ev.elite ? 90 : 50, ev.isBoss ? ev.color : hot, ev.isBoss ? 0.7 : 0.28, 1.2);
+        this.sparks(ev.x, ev.y, ev.isBoss ? 90 : 12, ev.color, [2, ev.isBoss ? 14 : 7], { lift: 4, gravity: 3, life: [0.3, ev.isBoss ? 1.1 : 0.7] });
+        this.debris(ev.x, ev.y, ev.isBoss ? 40 : 6, '#3a302c', [1.5, 6]);
+        if (ev.isBoss) {
+          this.flash(PALETTE.gold, 0.5);
+          this.punch = Math.max(this.punch, 0.09);
+          this.focusTimer = Math.max(this.focusTimer, 1.1);
+          this.aberration = Math.max(this.aberration, 0.09);
+        } else if (ev.elite) this.punch = Math.max(this.punch, 0.035);
+        const n = ev.style ? this.chain.add() : 0;
+        // One callout per frame, so a whole crowd falling together does not stack its titles
+        if (!ev.isBoss && n) this.callout = { x: ev.x, y: ev.y, n };
+        if (n && n % 5 === 0) this.kills.flourish(ev.x, ev.y, PALETTE.crimsonBright);
         this.env.addRipple(wx(ev.x), wz(ev.y), 1.2);
         break;
+      }
       case 'player_hit':
         this.shake(ev.blockedByShield ? 0.2 : 0.42);
         this.aberration = Math.max(this.aberration, 0.035);
@@ -586,6 +622,7 @@ export class Renderer3D implements GameRenderer {
     this.enterRoom(s, 'warm-up');
     this.updateCamera({ ...s, phase: 'playing' }, 0);
     this.fx.warmUp();
+    this.kills.warmUp();
     // Stand-ins for everything whose shader is needed before its model exists
     const actor = new PartBuilder().add(new THREE.BoxGeometry(0.01, 0.01, 0.01), { color: '#000000' }).build();
     const mats: THREE.Material[] = [
@@ -644,6 +681,7 @@ export class Renderer3D implements GameRenderer {
     actor.dispose();
     mats.forEach((m) => m.dispose());
     this.fx.clear();
+    this.kills.clear();
     this.fade = 0;
     this.roomKey = '';
     this.snapCamera = true;
@@ -701,6 +739,8 @@ export class Renderer3D implements GameRenderer {
     this.fx.updateBlades(s.orbitBlades, s.player, fxDt);
     this.tier3 = comboTier(s.style.comboCount);
     this.fx.update(fxDt);
+    this.kills.update(fxDt, s.player.x, s.player.y);
+    if (!paused) this.chain.tick(dt);
     this.updateCamera(s, dt);
     this.titleStage(s, dt);
     this.updateGrade(s, dt);
@@ -723,6 +763,7 @@ export class Renderer3D implements GameRenderer {
     this.dying.forEach((m) => m.dispose());
     this.dying = [];
     this.fx.clear();
+    this.kills.clear();
     this.env.setArena(s.arena);
     const look = this.env.look;
     this.moon.color.copy(look.moon);
@@ -774,7 +815,10 @@ export class Renderer3D implements GameRenderer {
       if (seen.has(uid)) continue;
       this.enemies.delete(uid);
       const f = this.flings.get(uid);
-      if (f) m.launch(f[0], f[1]);
+      if (f) {
+        m.fall(f.style ?? 'ember', f.angle ?? 0, Boolean(f.cut), f.isBoss);
+        if (!f.isBoss) m.launch(f.vx, f.vy);
+      }
       this.dying.push(m);
     }
     this.flings.clear();

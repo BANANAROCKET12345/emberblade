@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { GlbActor, glbLibrary, reachToClip } from './glbAssets';
 import { Balance, Gait, smooth, swing } from './motion';
 import { getBossDef, getEnemyDef } from '../data/enemies';
-import { EnemyArchetypeId, EnemyInstance, PALETTE } from '../types';
+import { EnemyArchetypeId, EnemyInstance, KillStyle, PALETTE } from '../types';
+import { KILL_LOOKS } from './killFx';
 import { ActorUniforms, ball, blade, cone, createActorMaterial, cyl, facet, gem, lathe, PartBuilder, Surface, torus } from './parts';
 import { BRONZE, buildRig, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, rigJobs, SculptJob, STEEL } from './rig';
 import { bladeOutline, lock, P3, Sculpt, sculpt, skirt } from './sculpt';
@@ -643,6 +644,9 @@ export class EnemyModel {
   private spawnT = 0;
   private deathT = 0;
   private readonly fling = new THREE.Vector3();
+  private deathSpan = DEATH_TIME;
+  /** Set while the body is in two pieces: where its upper half is, and where that half is going. */
+  private sliced: { shift: THREE.Vector3; v: THREE.Vector3 } | null = null;
   private tumble = 0;
   private guard = 0;
   private twist = 0;
@@ -681,13 +685,32 @@ export class EnemyModel {
   }
 
   get dead(): boolean {
-    return this.deathT >= DEATH_TIME;
+    return this.deathT >= this.deathSpan;
+  }
+
+  /** How this body goes: cut in two, shattered at once, or burnt away in the killer's colour. */
+  fall(style: KillStyle, angle: number, cut: boolean, isBoss: boolean): void {
+    const hot = KILL_LOOKS[style].hot;
+    this.uniforms.uEdge.value.set(hot).multiplyScalar(style === 'frost' ? 1.6 : 3.2);
+    if (style === 'frost') this.deathSpan = 0.16;
+    else if (isBoss) this.deathSpan = 1.1;
+    else if (cut && this.actor) {
+      const side = angle + Math.PI / 2;
+      const tilt = Math.random() < 0.5 ? 0.5 : -0.5;
+      const normal = new THREE.Vector3(Math.cos(side) * tilt, 0.87, Math.sin(side) * tilt).normalize();
+      const through = this.root.position.clone();
+      through.y += this.height * 0.5;
+      // The upper half slides down the slope of the cut and away from the blow
+      const v = new THREE.Vector3(Math.cos(side) * tilt * 4.4 + Math.cos(angle) * 2.3, 2.3, Math.sin(side) * tilt * 4.4 + Math.sin(angle) * 2.3);
+      this.sliced = { shift: this.actor.sever(normal, through), v };
+      this.deathSpan = 0.72;
+    } else this.deathSpan = style === 'ember' ? 0.8 : DEATH_TIME;
   }
 
   /** Sends the body flying with the force of the killing blow (arena pixels per second). */
   launch(vx: number, vy: number): void {
     const v = Math.hypot(vx, vy);
-    if (v < 40) return;
+    if (v < 40 || this.sliced) return;
     const k = Math.min(1, 520 / v) / 40;
     this.fling.set(vx * k, 2.2 + Math.min(3.4, v / 150), vy * k);
     this.tumble = (Math.random() < 0.5 ? -1 : 1) * Math.min(7, v / 60);
@@ -697,7 +720,17 @@ export class EnemyModel {
   updateDeath(dt: number): void {
     if (this.deathT === 0) this.actor?.capture(0.09);
     this.deathT += dt;
-    const t = clamp(this.deathT / DEATH_TIME, 0, 1);
+    const t = clamp(this.deathT / this.deathSpan, 0, 1);
+    if (this.sliced) {
+      // Both halves hold the pose they were cut in, and only burn away once the eye has caught the cut
+      this.uniforms.uDissolve.value = clamp((t - 0.35) / 0.65, 0, 1);
+      this.uniforms.uFlash.value = Math.max(0, 1 - this.deathT / 0.05) * 0.5;
+      const { shift, v } = this.sliced;
+      v.y -= dt * 8;
+      shift.addScaledVector(v, dt);
+      shift.y = Math.max(-this.height * 0.42, shift.y);
+      return;
+    }
     this.uniforms.uDissolve.value = t;
     if (this.actor) {
       const clip = this.actor.clip('death');

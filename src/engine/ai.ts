@@ -181,7 +181,7 @@ export function createBossInstances(
   ];
 }
 
-function spawnEnemyProjectile(
+export function spawnEnemyProjectile(
   ctx: CombatContext,
   x: number,
   y: number,

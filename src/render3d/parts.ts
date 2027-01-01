@@ -79,6 +79,8 @@ export interface ActorUniforms {
   uFrost: { value: number };
   uGlow: { value: number };
   uDissolve: { value: number };
+  /** Colour of the burning edge while dissolving. */
+  uEdge: { value: THREE.Color };
   uRim: { value: THREE.Color };
   /** Flat fill light that keeps dark costumes readable in the darker acts. */
   uFill: { value: number };
@@ -124,6 +126,7 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
     uFrost: { value: 0 },
     uGlow: { value: 1 },
     uDissolve: { value: 0 },
+    uEdge: { value: new THREE.Color(4, 1.1, 0.25) },
     uRim: { value: new THREE.Color(rim) },
     uFill: { value: 0.04 },
   };
@@ -143,7 +146,7 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
         `#include <common>
         varying vec4 vMre; varying vec3 vObj; uniform float uTime;
         ${opt.cloth ? `varying vec2 vCloth; ${EMBLEM_GLSL}` : ''}
-        uniform float uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim;
+        uniform float uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim, uEdge;
         ${NOISE_GLSL}`,
       )
       .replace(
@@ -182,7 +185,7 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
         `float flow = en(vObj*vec3(5.0,8.0,6.0) - vec3(uTime*2.2, uTime*0.7, uTime*0.4));
         flow = vMre.z > 1.0 ? 0.5 + flow*flow*2.0 : 1.0;
         totalEmissiveRadiance += vColor.rgb*vMre.z*uGlow*0.55*flow + vec3(1.0,0.28,0.08)*gilt*0.14*uGlow;
-        if (uDissolve > 0.0) totalEmissiveRadiance += vec3(4.0,1.1,0.25)*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`,
+        if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`,
       )
       .replace(
         '#include <opaque_fragment>',

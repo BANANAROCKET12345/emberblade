@@ -272,6 +272,12 @@
   .altar-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
   .altar-icon { font-size: 2rem; color: var(--weapon-color); }
   .altar-copy p { font-size: 0.92rem; }
+  .moon-row { border: 1px solid color-mix(in srgb, var(--gilt-bright) 38%, transparent); padding-inline: 14px; background: linear-gradient(90deg, rgba(150, 20, 34, 0.34), transparent 75%); }
+  .overlay-end.after-finale { animation: after-finale 0.45s 2.3s ease-out backwards; }
+  @keyframes after-finale { from { opacity: 0; visibility: hidden; } to { opacity: 1; visibility: visible; } }
+  .moon-steps { display: flex; gap: 8px; }
+  .altar-row .moon-steps .btn { width: 44px; min-width: 44px; height: 44px; padding: 0; font-size: 1.2rem; }
+  .altar-row .moon-steps .btn:disabled { background: none; border-color: rgba(216, 172, 92, 0.25); color: var(--ivory-muted); opacity: 0.45; box-shadow: none; }
   .altar-copy small { font-size: 0.86rem; }
   .codex-card { background: none; border: 0; border-bottom: 1px solid rgba(216, 172, 92, 0.16); border-radius: 0; padding: 12px 4px; }
   .codex-card-title { font: 900 1.05rem/1.35 var(--font-display); color: var(--ivory); }

@@ -131,8 +131,8 @@ describe('EMBERBLADE — Run Progression, Portal Doors, Draft/Shop, Victory/Endl
     const ctrl = new GameController();
     ctrl.startNewRun('scythe');
 
-    // Progress through all 12 rooms (3 Acts x 4 rooms)
-    for (let step = 0; step < 12; step++) {
+    // Progress through all 21 rooms (3 acts x 7 rooms); each champion's chest takes one step more
+    for (let step = 0; step < 24; step++) {
       const state = ctrl.getUIState();
       if (state.phase === 'victory') break;
 

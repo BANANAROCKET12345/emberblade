@@ -435,6 +435,9 @@ async function bootstrap(): Promise<void> {
       handlePhaseChange(state.phase);
       overlays.sync(state);
     },
+    onSetMoonTier: (tier: number) => {
+      overlays.sync(controller.setMoonTier(tier));
+    },
     onBuyUpgrade: (id: string) => {
       const before = controller.getMeta().ash;
       const state = controller.buyUpgrade(id);
