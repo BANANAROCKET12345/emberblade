@@ -20,8 +20,8 @@ import {
   getBossForAct,
   getEndlessScaling,
   getEnemyDef,
-  getRoomWaveTable,
 } from '../data/enemies';
+import { BOUNTY_SECONDS, OBJECTIVE_META, planRoom, RoomPlan, SURVIVE_KILL_BONUS, SURVIVE_SECONDS } from '../data/rooms';
 import {
   computeAshReward,
   getUpgradeDef,
@@ -38,12 +38,16 @@ import {
   ArenaLayoutDef,
   BossBannerState,
   CombatEvent,
+  CursedChest,
+  RoomObjectiveState,
+  WaveSpawnEntry,
   DoorRewardType,
   DraftKind,
   DraftOption,
   DuoBoonDef,
   ELEMENT_META,
   ElementId,
+  EnemyArchetypeId,
   EnemyInstance,
   GamePhase,
   GameSettings,
@@ -73,6 +77,8 @@ import {
   addUltCharge,
   CombatContext,
   createInitialStyle,
+  orbitBladePositions,
+  updateTechniques,
   distSq,
   healPlayer,
   resolveArenaPosition,
@@ -139,6 +145,14 @@ export class GameController {
   private waveIndex = 0;
   private totalWaves = 2;
   private roomCleared = false;
+  private plan: RoomPlan = planRoom(1, 1, 0, 0);
+  private objective: RoomObjectiveState = { kind: 'purge', status: 'active', timeLeft: 0, duration: 0 };
+  private chest: CursedChest | null = null;
+  private reinforceClock = 0;
+  private pendingChest: CursedChest['state'] | undefined;
+  /** A boon owed by the cursed chest; picking it returns to the room instead of moving on. */
+  private bonusDraft = false;
+  private pendingDoors: [DoorRewardType, DoorRewardType] | undefined;
   private eclipseIntensity = 0;
   private pendingDraftElement: ElementId | null = null;
   private pendingDraftKind: DraftKind | null = null;
@@ -323,12 +337,26 @@ export class GameController {
       pendingAftershocks: [],
       thermalPulseTimers: new Map(),
       hazardTickCooldowns: new Map(),
+      killSlowTimer: 0,
+      phantom: null,
+      orbitAngle: 0,
       onEnemyDied: (enemy) => this.handleEnemyDiedHook(enemy),
     };
     return context;
   }
 
   private handleEnemyDiedHook(enemy: EnemyInstance): void {
+    const o = this.objective;
+    if (o.kind === 'survive' && o.status === 'active') o.timeLeft = Math.max(0.01, o.timeLeft - SURVIVE_KILL_BONUS);
+    if (o.kind === 'bounty' && enemy.uid === o.targetUid) {
+      if (o.status === 'active') {
+        this.earnGold(32 + this.act * 10);
+        addUltCharge(this.ctx, 25);
+        this.reportObjective('悬赏达成 · 重金到手！', true, enemy.x, enemy.y);
+      } else {
+        this.earnGold(12);
+      }
+    }
     const wasTrackedSplitChild = this.splitChildUids.delete(enemy.uid);
     const isSplitChild =
       wasTrackedSplitChild || enemy.name.startsWith('幼体·') || enemy.scale <= 0.78;
@@ -412,7 +440,7 @@ export class GameController {
 
     this.enterRoom(1, 1, false);
     this.phase = 'playing';
-    this.setBanner('第一幕 · 烬铁地窟 — 血月升起，拔刃开战！', PALETTE.crimson, 2.8);
+    this.setBanner('第一幕 · 烬铁地窟', PALETTE.crimson, 2.8);
     this.uiDirty = true;
     return this.getUIState();
   }
@@ -451,12 +479,14 @@ export class GameController {
 
     this.ctx = this.createCombatContext(arena, player, { ...saved.telemetry });
     this.recomputePlayerStats(false);
+    this.pendingChest = saved.chest;
     this.enterRoom(this.act, this.roomInAct, false, saved.roomCleared === true);
     if (saved.roomCleared) {
       this.ctx.doors = this.buildPortalDoors(saved.doorRewards);
       this.ctx.doorsOpen = true;
     }
     this.phase = 'playing';
+    if (saved.roomCleared && this.chest?.state === 'won') this.openBonusDraft();
     this.setBanner(
       saved.roomCleared
         ? '继续冒险 · 房间已肃清，选择传送门'
@@ -656,8 +686,22 @@ export class GameController {
     this.ctx.hazardTickCooldowns.clear();
     this.ctx.hitstopTimer = 0;
     this.ctx.bulletTimeTimer = 0;
+    this.ctx.killSlowTimer = 0;
+    this.ctx.phantom = null;
     this.ctx.timeScale = 1.0;
     this.clearBufferedHitstopInput();
+    this.plan = planRoom(act, roomInAct, this.layoutSeed, this.endlessLoop);
+    const kind = roomInAct >= 4 ? 'purge' : this.plan.objective;
+    const duration = kind === 'survive' ? SURVIVE_SECONDS : kind === 'bounty' ? BOUNTY_SECONDS : 0;
+    this.objective = { kind, status: 'active', timeLeft: duration, duration };
+    this.reinforceClock = 0;
+    this.bonusDraft = false;
+    this.chest = null;
+    if (alreadyCleared) {
+      this.objective.status = 'won';
+      this.placeChest(this.pendingChest ?? 'done');
+    }
+    this.pendingChest = undefined;
 
     const p = this.ctx.player;
     p.x = arena.playerSpawn.x;
@@ -687,7 +731,7 @@ export class GameController {
     this.roomCheckpoint = this.captureRunState();
 
     if (alreadyCleared) {
-      this.totalWaves = roomInAct >= 4 ? 1 : getRoomWaveTable(act, roomInAct).waves.length;
+      this.totalWaves = roomInAct >= 4 ? 1 : this.plan.waves.length;
       this.waveIndex = this.totalWaves - 1;
     } else if (roomInAct >= 4) {
       // Spawn Act Boss immediately!
@@ -703,11 +747,15 @@ export class GameController {
       );
       this.ctx.enemies.push(...bosses);
       this.discoverCodex({ bosses: [bossDef.id] });
-      this.setBanner(`首领现身 · ${bossDef.name} (${bossDef.nameEn})`, bossDef.accent, 3.0);
+      this.setBanner(`首领现身 · ${bossDef.name}`, bossDef.accent, 3.0);
     } else {
-      const table = getRoomWaveTable(act, roomInAct);
-      this.totalWaves = table.waves.length;
+      this.totalWaves = this.plan.waves.length;
       this.spawnWave(0);
+      if (kind === 'bounty') this.markBounty();
+      if (kind !== 'purge') {
+        const meta = OBJECTIVE_META[kind];
+        this.setBanner(`${meta.name} · ${meta.brief}`, kind === 'cursed' ? PALETTE.emerald : PALETTE.gold, 3.2);
+      }
     }
 
     if (shouldSave) {
@@ -717,10 +765,11 @@ export class GameController {
   }
 
   private spawnWave(waveIdx: number): void {
-    const table = getRoomWaveTable(this.act, this.roomInAct);
-    const wave = table.waves[waveIdx];
-    if (!wave) return;
+    const wave = this.plan.waves[waveIdx];
+    if (wave) this.spawnEntries(wave);
+  }
 
+  private spawnEntries(wave: WaveSpawnEntry[]): void {
     const scaling = getEndlessScaling(this.act, this.endlessLoop);
     const spawns = shuffle(this.ctx.arena.enemySpawns);
     let spawnCursor = 0;
@@ -768,6 +817,114 @@ export class GameController {
     }
 
     this.discoverCodex({ enemies: discovered });
+  }
+
+  /** The toughest enemy of the first wave carries the bounty. */
+  private markBounty(): void {
+    const target = [...this.ctx.enemies].sort((a, b) => b.maxHp - a.maxHp)[0];
+    if (!target) return;
+    target.bounty = true;
+    target.elite = true;
+    target.name = `悬赏·${getEnemyDef(target.defId as EnemyArchetypeId).name}`;
+    target.maxHp = Math.round(target.maxHp * 1.7);
+    target.hp = target.maxHp;
+    this.objective.targetUid = target.uid;
+  }
+
+  private placeChest(state: CursedChest['state']): void {
+    if (this.objective.kind !== 'cursed') return;
+    const at = resolveArenaPosition(480, 330, 62, this.ctx.arena);
+    this.chest = { x: at.x, y: at.y, state };
+  }
+
+  private reportObjective(text: string, won: boolean, x: number, y: number): void {
+    this.objective.status = won ? 'won' : 'lost';
+    this.ctx.events.push({ type: 'objective', x, y, text, won });
+    this.setBanner(text, won ? PALETTE.gold : PALETTE.crimson, 2.4);
+    this.uiDirty = true;
+  }
+
+  /** Runs the timers of survival and bounty rooms. */
+  private tickObjective(dt: number): void {
+    const o = this.objective;
+    if (this.roomCleared || o.status !== 'active' || !this.ctx.player.alive) return;
+    if (o.kind === 'bounty') {
+      o.timeLeft = Math.max(0, o.timeLeft - dt);
+      if (o.timeLeft === 0) {
+        const t = this.ctx.enemies.find((e) => e.uid === o.targetUid);
+        this.reportObjective('悬赏逾期 · 赏金大减', false, t?.x ?? 480, t?.y ?? 300);
+      }
+    } else if (o.kind === 'survive') {
+      o.timeLeft = Math.max(0, o.timeLeft - dt);
+      if (o.timeLeft === 0) {
+        // Moonset: whatever is left burns away without paying out
+        for (const e of this.ctx.enemies) {
+          e.alive = false;
+          this.ctx.events.push({ type: 'enemy_die', x: e.x, y: e.y, defId: e.defId, isBoss: false, color: e.accent, uid: e.uid, vx: 0, vy: 0 });
+        }
+        this.ctx.enemies = [];
+        this.reportObjective('月落 · 你撑过了围城！', true, this.ctx.player.x, this.ctx.player.y);
+        this.earnGold(18 + this.act * 6);
+        return;
+      }
+      const cap = 4 + this.act + (this.roomInAct > 1 ? 1 : 0);
+      this.reinforceClock -= dt;
+      if (o.timeLeft > 3 && this.ctx.enemies.length < cap && (this.reinforceClock <= 0 || this.ctx.enemies.length < 2)) {
+        this.reinforceClock = 2.3;
+        const defId = this.plan.pool[Math.floor(Math.random() * this.plan.pool.length)];
+        const heavy = this.ctx.enemies.filter((e) => e.maxHp > 105).length;
+        const light = this.plan.pool.filter((id) => getEnemyDef(id).hp <= 100);
+        const pick = heavy >= 2 ? light[Math.floor(Math.random() * light.length)] : defId;
+        this.spawnEntries([{ defId: pick, count: 1 }]);
+      }
+    }
+  }
+
+  private earnGold(amount: number): void {
+    const gold = Math.round(amount * this.ctx.stats.goldGainMult);
+    this.ctx.player.gold += gold;
+    this.ctx.telemetry.goldEarned += gold;
+  }
+
+  /** Striking the chest shuts the doors and calls its guards. */
+  private tickChest(): void {
+    const c = this.chest;
+    if (!c || c.state !== 'ready' || !this.roomCleared || !this.ctx.doorsOpen) return;
+    const p = this.ctx.player;
+    const struck = this.ctx.events.some((e) => e.type === 'slash') && distSq(p.x, p.y, c.x, c.y) < 92 * 92;
+    if (!struck) return;
+    c.state = 'ambush';
+    this.pendingDoors = this.ctx.doors.map((d) => d.rewardType) as [DoorRewardType, DoorRewardType];
+    this.ctx.doors = [];
+    this.ctx.doorsOpen = false;
+    this.roomCleared = false;
+    const strong = this.plan.pool.filter((id) => getEnemyDef(id).hp >= 60);
+    const picks = shuffle(strong).slice(0, 2);
+    this.spawnEntries(picks.map((defId) => ({ defId, count: 1, eliteChance: 1 })));
+    this.spawnEntries([{ defId: this.plan.pool[0], count: 2 }]);
+    this.ctx.events.push({ type: 'chest_open', x: c.x, y: c.y });
+    this.setBanner('诅咒苏醒 · 击败伏兵，神佑归你！', PALETTE.crimson, 2.4);
+    this.uiDirty = true;
+  }
+
+  private onAmbushCleared(): void {
+    this.roomCleared = true;
+    this.chest!.state = 'won';
+    this.ctx.hazards = [];
+    this.ctx.projectiles = [];
+    this.ctx.doors = this.buildPortalDoors(this.pendingDoors);
+    this.ctx.doorsOpen = true;
+    this.objective.status = 'won';
+    this.persistRunState();
+    this.openBonusDraft();
+  }
+
+  private openBonusDraft(): void {
+    this.draftRerollCount = 0;
+    this.openElementalDraft(shuffle<ElementId>(['ember', 'volt', 'frost', 'blood'])[0]);
+    if (this.draftState) this.draftState.subtitle = '诅咒宝箱的馈赠 · 选完仍可踏入传送门';
+    this.bonusDraft = true;
+    this.uiDirty = true;
   }
 
   private getNewlyUnlockedDuosForElement(element: ElementId, sampleBoonId?: string): DuoBoonDef[] {
@@ -866,6 +1023,9 @@ export class GameController {
 
   private onRoomCleared(): void {
     this.roomCleared = true;
+    if (this.settings.hitstop) this.ctx.killSlowTimer = this.roomInAct >= 4 ? 0.95 : 0.5;
+    if (this.objective.kind === 'purge' || this.objective.kind === 'cursed') this.objective.status = 'won';
+    this.placeChest('ready');
     this.ctx.telemetry.roomsCleared += 1;
     this.ctx.hazards = [];
     this.ctx.projectiles = [];
@@ -890,7 +1050,11 @@ export class GameController {
     this.ctx.doors = this.buildPortalDoors();
     this.ctx.doorsOpen = true;
     this.persistRunState();
-    this.setBanner('房间清空！踏入上方传送门选择下一份奖励', PALETTE.gold, 3.2);
+    this.setBanner(
+      this.chest ? '肃清！斩开诅咒宝箱，或踏入传送门' : '房间肃清 · 选择前路',
+      PALETTE.gold,
+      3.2,
+    );
     this.uiDirty = true;
   }
 
@@ -1079,7 +1243,7 @@ export class GameController {
         kind: 'duo',
         name: duo.name,
         nameEn: duo.nameEn,
-        subtitle: '传奇双重神佑 · DUO BOON',
+        subtitle: '双重神佑',
         description: duo.description,
         rarity: 'duo',
         elements: duo.elements,
@@ -1097,6 +1261,12 @@ export class GameController {
       ),
     );
     const fallbackPool = pool.length >= 3 ? pool : shuffle(getBoonsByElement(element));
+    // Until the hero owns one of this patron's techniques, every offer includes one
+    const owned = this.ctx.player.activeBoons;
+    if (!fallbackPool.some((b) => b.technique && owned.includes(b.id))) {
+      const at = fallbackPool.findIndex((b) => b.technique && !owned.includes(b.id));
+      if (at > 0) fallbackPool.unshift(...fallbackPool.splice(at, 1));
+    }
 
     for (const b of fallbackPool) {
       if (options.length >= 3) break;
@@ -1119,6 +1289,7 @@ export class GameController {
         icon: b.icon,
         tag: meta.name,
         stackCount: stacks,
+        technique: Boolean(b.technique),
         ...(synergyHint ? { synergyHint } : {}),
       });
     }
@@ -1127,7 +1298,7 @@ export class GameController {
     this.draftState = {
       kind: 'boon',
       title: `${meta.name}神佑 · ${meta.patron}`,
-      subtitle: '择一赐福，铸就元素协同流派',
+      subtitle: '选择一份赐福',
       accent: meta.color,
       options,
       rerollCost,
@@ -1149,7 +1320,7 @@ export class GameController {
       kind: 'chaos',
       name: c.name,
       nameEn: c.nameEn,
-      subtitle: '混沌整活契约 · 高风险质变',
+      subtitle: '混沌契约',
       description: c.upside,
       downside: c.downside,
       rarity: 'chaos',
@@ -1162,8 +1333,8 @@ export class GameController {
     const rerollCost = 20 + this.draftRerollCount * 15;
     this.draftState = {
       kind: 'chaos',
-      title: '混沌整活契约 · CHAOS ALTAR',
-      subtitle: '拥抱疯狂规则质变，以代价换取逆天爽感',
+      title: '混沌契约',
+      subtitle: '强大的力量，都有代价',
       accent: PALETTE.emerald,
       options,
       rerollCost,
@@ -1198,7 +1369,7 @@ export class GameController {
     this.draftState = {
       kind: 'forge',
       title: `灰烬铁砧 · ${weapon.name}改造`,
-      subtitle: '铭刻武器核心锻造，彻底重塑你的出招手感',
+      subtitle: '选择一项武器改造',
       accent: PALETTE.gold,
       options,
       rerollCost,
@@ -1213,6 +1384,15 @@ export class GameController {
     if (!opt) return this.getUIState();
 
     this.applyDraftChoice(opt);
+    if (this.bonusDraft) {
+      this.bonusDraft = false;
+      this.draftState = null;
+      this.chest!.state = 'done';
+      this.phase = 'playing';
+      this.persistRunState();
+      this.uiDirty = true;
+      return this.getUIState();
+    }
     this.advanceToNextRoom();
     return this.getUIState();
   }
@@ -1332,7 +1512,7 @@ export class GameController {
       description: '立刻恢复 45 点生命值，并补充 15 点临时护盾。',
       price: 30,
       accent: PALETTE.emerald,
-      icon: '🧪',
+      icon: 'potion',
       purchased: false,
     });
 
@@ -1345,13 +1525,13 @@ export class GameController {
       description: '立即恢复 25 生命并获得 25 点寒曜护盾与 35% 奥义充能。',
       price: 38,
       accent: PALETTE.crimson,
-      icon: '❤️',
+      icon: 'heart',
       purchased: false,
     });
 
     const rerollCost = 18 + this.shopRerollCount * 12;
     this.shopState = {
-      title: '黑市秘商 · ASH MARKET',
+      title: '黑市秘商',
       subtitle: '以血战金币换取强力圣物、锻造与生命补给',
       offers,
       rerollCost,
@@ -1524,6 +1704,7 @@ export class GameController {
       layoutSeed: this.layoutSeed,
       revivesLeft: this.revivesLeft,
       roomCleared: this.roomCleared,
+      ...(this.chest && this.chest.state !== 'ambush' ? { chest: this.chest.state } : {}),
       ...(left && right ? { doorRewards: [left.rewardType, right.rewardType] } : {}),
     };
   }
@@ -1592,6 +1773,9 @@ export class GameController {
     if (this.ctx.bulletTimeTimer > 0) {
       this.ctx.bulletTimeTimer = Math.max(0, this.ctx.bulletTimeTimer - rawDt);
       this.ctx.timeScale = this.ctx.bulletTimeTimer > 0 ? 0.28 : 1.0;
+    } else if (this.ctx.killSlowTimer > 0) {
+      this.ctx.killSlowTimer = Math.max(0, this.ctx.killSlowTimer - rawDt);
+      this.ctx.timeScale = this.ctx.killSlowTimer > 0 ? 0.22 : 1.0;
     } else {
       this.ctx.timeScale = 1.0;
     }
@@ -1607,6 +1791,7 @@ export class GameController {
     updateEnemiesAI(this.ctx, simDt, scaling);
 
     // 3. Projectiles, Hazards, Status Effects, Slash Arcs, Pickups
+    updateTechniques(this.ctx, simDt);
     updateProjectiles(this.ctx, simDt);
     updateHazards(this.ctx, simDt);
     updateStatusEffects(this.ctx, simDt);
@@ -1660,9 +1845,20 @@ export class GameController {
       };
     }
 
+    this.tickChest();
+    this.tickObjective(simDt);
+
     // Wave / Room Clear progression
-    if (!this.roomCleared && this.ctx.enemies.length === 0) {
-      if (this.roomInAct < 4 && this.waveIndex + 1 < this.totalWaves) {
+    const besieged = this.objective.kind === 'survive' && this.objective.status === 'active' && this.roomInAct < 4;
+    // Past the first room the next wave arrives before the last straggler falls, so the fight never sags
+    const opening = this.act === 1 && this.roomInAct === 1 && this.endlessLoop === 0;
+    const moreWaves = this.roomInAct < 4 && this.waveIndex + 1 < this.totalWaves && this.chest?.state !== 'ambush';
+    const straggler = !opening && moreWaves && this.ctx.enemies.length === 1 && !this.ctx.enemies[0].bounty;
+    if (!this.roomCleared && (this.ctx.enemies.length === 0 || straggler) && !besieged) {
+      if (this.chest?.state === 'ambush') {
+        this.onAmbushCleared();
+        uiChanged = true;
+      } else if (this.roomInAct < 4 && this.waveIndex + 1 < this.totalWaves) {
         this.waveIndex += 1;
         this.spawnWave(this.waveIndex);
         this.setBanner(`第 ${this.waveIndex + 1} 波敌军涌出！`, PALETTE.ember, 1.8);
@@ -1724,6 +1920,10 @@ export class GameController {
       doors: this.ctx.doors,
       doorsOpen: this.ctx.doorsOpen,
       roomCleared: this.roomCleared,
+      objective: this.objective,
+      chest: this.chest,
+      phantom: this.ctx.phantom,
+      orbitBlades: orbitBladePositions(this.ctx),
       waveIndex: this.waveIndex,
       totalWaves: this.totalWaves,
       timeScale: this.ctx.timeScale,
@@ -1794,6 +1994,9 @@ export class GameController {
       totalRoomIndex: this.totalRoomIndex,
       endless: this.endless,
       endlessLoop: this.endlessLoop,
+      objective: { ...this.objective, ...OBJECTIVE_META[this.objective.kind] },
+      chest: this.chest?.state ?? null,
+      enemiesLeft: this.ctx.enemies.length,
       waveIndex: this.waveIndex,
       totalWaves: this.totalWaves,
       roomCleared: this.roomCleared,

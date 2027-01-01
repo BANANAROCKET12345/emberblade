@@ -394,6 +394,7 @@ export function loadSavedRun(): SavedRunData | null {
       layoutSeed: Math.floor(clampNum(parsed.layoutSeed, 0, 0, 0x7fffffff)),
       roomCleared: parsed.roomCleared === true,
       doorRewards: parseDoorRewards(parsed.doorRewards),
+      chest: parsed.chest === 'ready' || parsed.chest === 'won' || parsed.chest === 'done' ? parsed.chest : undefined,
       revivesLeft: Math.floor(clampNum(parsed.revivesLeft, 0, 0, 9)),
     };
   } catch {

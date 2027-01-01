@@ -8,6 +8,7 @@ import {
   getDuoBoonById,
   getRelicById,
 } from '../data/boons';
+import { comboTier } from '../engine/combat';
 import { BOSS_LIST, ENEMY_LIST } from '../data/enemies';
 import { UPGRADES, godModeReduction, nextUpgradeCost, upgradeValue } from '../data/upgrades';
 import { WEAPON_LIST, WEAPON_MODS, getWeaponDef, getWeaponModById } from '../data/weapons';
@@ -21,6 +22,7 @@ import {
   UIState,
   WeaponId,
 } from '../types';
+import { icon, mountIcons } from './icons';
 
 export interface OverlayCallbacks {
   onSelectWeapon: (weaponId: WeaponId) => void;
@@ -48,7 +50,9 @@ export interface OverlayCallbacks {
 type CodexTab = 'weapons' | 'boons' | 'chaos' | 'bestiary';
 type OnboardingStepKey = 'slashed' | 'dashed' | 'burrowed' | 'parried';
 
-const BURROW_RING_CIRCUMFERENCE = 2 * Math.PI * 14; // r = 14 -> ~87.96
+const RING_LENGTH = 2 * Math.PI * 16;
+const ACT_NAMES = ['一', '二', '三'];
+const PICK_ANIMATION_MS = 420;
 /** Badges shown in the HUD before the rest collapses into "+N". */
 const MAX_STACKED_BADGES = 6;
 const RESET_CONFIRM_TIMEOUT_MS = 4000;
@@ -76,10 +80,6 @@ function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function toActRoman(act: 1 | 2 | 3): string {
-  return act === 1 ? 'I' : act === 2 ? 'II' : 'III';
-}
-
 function rarityLabel(rarity: string): string {
   switch (rarity) {
     case 'common':
@@ -89,7 +89,7 @@ function rarityLabel(rarity: string): string {
     case 'epic':
       return '史诗';
     case 'duo':
-      return '双重神佑 DUO';
+      return '双重神佑';
     case 'chaos':
       return '混沌契约';
     case 'forge':
@@ -116,6 +116,10 @@ export class UIOverlays {
   private lastPauseKey = '';
   private lastSettingsKey = '';
   private lastDashMax = 0;
+  private lastCombo = 0;
+  private lastGoalIcon = '';
+  private lastOfferKey = '';
+  private picking = false;
 
   // Onboarding sound tracking
   private prevOnboarding: Record<OnboardingStepKey, boolean> = {
@@ -136,7 +140,13 @@ export class UIOverlays {
   private readonly touchControls = el<HTMLElement>('touch-controls');
   private readonly hudRoomBadge = el<HTMLElement>('hud-room-badge');
   private readonly hudWaveBadge = el<HTMLElement>('hud-wave-badge');
-  private readonly hudWeaponBadge = el<HTMLElement>('hud-weapon-badge');
+  private readonly hudHpLag = el<HTMLElement>('hud-hp-lag');
+  private readonly hudGoalIcon = el<HTMLElement>('hud-goal-icon');
+  private readonly hudGoalLine = el<HTMLElement>('hud-goal-line');
+  private readonly hudGoalTimer = el<HTMLElement>('hud-goal-timer');
+  private readonly hudGoalFill = el<HTMLElement>('hud-goal-fill');
+  private readonly hudDashWidget = el<HTMLElement>('hud-dash-widget');
+  private readonly hudUltRing = el<HTMLElement>('hud-ult-ring');
   private readonly hudHpFill = el<HTMLElement>('hud-hp-fill');
   private readonly hudShieldFill = el<HTMLElement>('hud-shield-fill');
   private readonly hudHpText = el<HTMLElement>('hud-hp-text');
@@ -145,15 +155,11 @@ export class UIOverlays {
   private readonly hudDashPips = el<HTMLElement>('hud-dash-pips');
   private readonly hudBurrowWidget = el<HTMLElement>('hud-burrow-widget');
   private readonly hudBurrowRing = document.getElementById('hud-burrow-ring') as SVGCircleElement | null;
-  private readonly hudBurrowStatus = el<HTMLElement>('hud-burrow-status');
   private readonly hudUltWidget = el<HTMLElement>('hud-ult-widget');
-  private readonly hudUltFill = el<HTMLElement>('hud-ult-fill');
-  private readonly hudUltLabel = el<HTMLElement>('hud-ult-label');
   private readonly hudCritIndicator = el<HTMLElement>('hud-crit-indicator');
   private readonly hudStyleCard = el<HTMLElement>('hud-style-card');
   private readonly hudStyleRank = el<HTMLElement>('hud-style-rank');
   private readonly hudStyleCombo = el<HTMLElement>('hud-style-combo');
-  private readonly hudStyleScore = el<HTMLElement>('hud-style-score');
   private readonly hudStyleFill = el<HTMLElement>('hud-style-fill');
   private readonly altarFills = new Map<string, string>();
   private readonly shopFills = new Map<string, string>();
@@ -164,8 +170,6 @@ export class UIOverlays {
   private readonly hudBanner = el<HTMLElement>('hud-banner');
   private readonly hudBannerText = el<HTMLElement>('hud-banner-text');
 
-  private readonly btnHudMute = el<HTMLButtonElement>('btn-hud-mute');
-  private readonly btnHudCodex = el<HTMLButtonElement>('btn-hud-codex');
   private readonly btnHudPause = el<HTMLButtonElement>('btn-hud-pause');
 
   private readonly bossHud = el<HTMLElement>('boss-hud');
@@ -208,7 +212,6 @@ export class UIOverlays {
   private readonly btnTitleCodex = el<HTMLButtonElement>('btn-title-codex');
   private readonly btnTitleSettings = el<HTMLButtonElement>('btn-title-settings');
 
-  private readonly draftEyebrow = el<HTMLElement>('draft-eyebrow');
   private readonly draftTitle = el<HTMLElement>('draft-title');
   private readonly draftSubtitle = el<HTMLElement>('draft-subtitle');
   private readonly draftCards = el<HTMLElement>('draft-cards');
@@ -234,7 +237,6 @@ export class UIOverlays {
   private readonly btnPauseRestart = el<HTMLButtonElement>('btn-pause-restart');
   private readonly btnPauseTitle = el<HTMLButtonElement>('btn-pause-title');
 
-  private readonly endEyebrow = el<HTMLElement>('end-eyebrow');
   private readonly endTitle = el<HTMLElement>('end-title');
   private readonly endSubtitle = el<HTMLElement>('end-subtitle');
   private readonly endTelemetry = el<HTMLElement>('end-telemetry');
@@ -297,6 +299,7 @@ export class UIOverlays {
     this.touchLayoutButtons = Array.from(
       this.setTouchLayoutGroup.querySelectorAll<HTMLButtonElement>('[data-touch-layout]'),
     );
+    mountIcons();
     this.bindEvents();
     this.installDialogLightDismissFallback();
   }
@@ -403,7 +406,7 @@ export class UIOverlays {
       const now = rank > 0 ? `当前：${u.format(upgradeValue(upgrades, u.id))}` : '尚未强化';
       return `
         <div class="altar-row fill-card${cost === null ? ' is-full' : ''}" data-fill-id="${u.id}" style="--weapon-color: ${u.accent}; --fill-color: ${u.accent}; --fill: ${rank / u.costs.length}">
-          <span class="altar-icon" aria-hidden="true">${u.icon}</span>
+          <span class="altar-icon" aria-hidden="true">${icon(u.icon)}</span>
           <div class="altar-copy">
             <div class="altar-name">${escapeHtml(u.name)} <span class="stat-pips" aria-label="${rank} / ${u.costs.length} 级">${pips}</span></div>
             <p>${escapeHtml(u.description)}</p>
@@ -468,16 +471,16 @@ export class UIOverlays {
   public pickDraftByIndex(index: number): boolean {
     const state = this.lastState;
     if (!state || state.phase !== 'draft' || !state.draft) return false;
-    const option = state.draft.options[index];
-    if (!option) return false;
-    this.cb.onPickDraft(option.id);
+    const card = this.draftCards.querySelectorAll<HTMLButtonElement>('.tarot')[index];
+    if (!card) return false;
+    this.pickCard(card);
     return true;
   }
 
   public moveDraftFocus(delta: -1 | 1): boolean {
     const state = this.lastState;
     if (!state || state.phase !== 'draft') return false;
-    const cards = Array.from(this.draftCards.querySelectorAll<HTMLButtonElement>('.draft-card'));
+    const cards = Array.from(this.draftCards.querySelectorAll<HTMLButtonElement>('.tarot'));
     if (cards.length === 0) return false;
     const active = document.activeElement as HTMLButtonElement | null;
     const curIdx = active ? cards.indexOf(active) : -1;
@@ -521,13 +524,6 @@ export class UIOverlays {
     this.btnTitleCodex.addEventListener('click', () => this.openCodex());
     this.btnTitleSettings.addEventListener('click', () => this.openSettings());
 
-    this.btnHudMute.addEventListener('click', () => this.cb.onToggleMute());
-    this.btnHudCodex.addEventListener('click', () => {
-      if (this.lastState?.phase === 'playing') {
-        this.cb.onTogglePause();
-      }
-      this.openCodex();
-    });
     this.btnHudPause.addEventListener('click', () => this.cb.onTogglePause());
 
     // Clicking/tapping the HUD build bar opens the mid-run Build & Live Stats Inspector
@@ -544,7 +540,7 @@ export class UIOverlays {
     this.btnDoorLeft.addEventListener('click', () => this.cb.onChooseDoor('left'));
     this.btnDoorRight.addEventListener('click', () => this.cb.onChooseDoor('right'));
 
-    this.btnDraftReroll.addEventListener('click', () => this.cb.onRerollDraft());
+    this.btnDraftReroll.addEventListener('click', () => !this.picking && this.cb.onRerollDraft());
     this.btnShopReroll.addEventListener('click', () => this.cb.onRerollShop());
     this.btnShopLeave.addEventListener('click', () => this.cb.onLeaveShop());
 
@@ -738,8 +734,7 @@ export class UIOverlays {
           >
             <div class="weapon-card-head">
               <div>
-                <span class="weapon-name-zh">${escapeHtml(w.name)}</span>
-                <span class="weapon-name-en">${escapeHtml(w.nameEn)}</span>
+                <span class="weapon-glyph">${icon(w.id)}</span><span class="weapon-name-zh">${escapeHtml(w.name)}</span>
               </div>
               <span class="weapon-playstyle">${escapeHtml(w.playstyle)}</span>
             </div>
@@ -784,39 +779,20 @@ export class UIOverlays {
 
   private renderHud(state: UIState): void {
     const p = state.player;
-    const weapon = getWeaponDef(p.weaponId);
-
-    // Room & Wave
-    const isBossRoom = state.roomInAct >= 4;
-    const actTag = state.endless
-      ? `无尽 L${state.endlessLoop} · ACT ${toActRoman(state.act)}`
-      : `ACT ${toActRoman(state.act)}`;
-    this.hudRoomBadge.textContent = isBossRoom
-      ? `${actTag} · 首领殿`
-      : `${actTag} · ${state.act}-${state.roomInAct}`;
-    this.hudWaveBadge.textContent = state.roomCleared
-      ? '已肃清'
-      : isBossRoom
-        ? '首领战'
-        : `波次 ${Math.min(state.waveIndex + 1, state.totalWaves)}/${state.totalWaves}`;
-    this.hudWeaponBadge.textContent = weapon.name;
+    this.renderGoal(state);
     this.hudReviveBadge.hidden = state.revivesLeft <= 0;
-    this.hudReviveBadge.textContent = `复活 ×${state.revivesLeft}`;
+    this.hudReviveBadge.querySelector('b')!.textContent = String(state.revivesLeft);
     this.hudAssistBadge.hidden = !state.settings.godMode;
     this.hudAssistBadge.textContent = `神力 -${Math.round(state.godModeReduction * 100)}%`;
 
-    // HP & Shield
-    const hpPct = Math.max(0, Math.min(100, (p.hp / Math.max(1, p.maxHp)) * 100));
-    const shieldPct = Math.max(0, Math.min(100, (p.shield / Math.max(1, p.maxHp)) * 100));
-    this.hudHpFill.style.width = `${hpPct.toFixed(1)}%`;
-    this.hudShieldFill.style.width = `${shieldPct.toFixed(1)}%`;
+    // Bars scale instead of changing width: a gradient that stretches makes the browser stall
+    const hp = Math.max(0, Math.min(1, p.hp / Math.max(1, p.maxHp)));
+    this.hudHpFill.style.transform = this.hudHpLag.style.transform = `scaleX(${hp.toFixed(3)})`;
+    this.hudShieldFill.style.transform = `scaleX(${Math.min(1, p.shield / Math.max(1, p.maxHp)).toFixed(3)})`;
+    this.hudHpFill.classList.toggle('low', hp < 0.3);
     this.hudHpText.textContent = `${Math.ceil(p.hp)} / ${Math.ceil(p.maxHp)}`;
-    if (p.shield > 0.5) {
-      this.hudShieldBadge.hidden = false;
-      this.hudShieldBadge.textContent = `+${Math.ceil(p.shield)} 护盾`;
-    } else {
-      this.hudShieldBadge.hidden = true;
-    }
+    this.hudShieldBadge.hidden = p.shield <= 0.5;
+    this.hudShieldBadge.querySelector('b')!.textContent = String(Math.ceil(p.shield));
 
     // Gold
     this.hudGold.textContent = `${Math.floor(p.gold)}`;
@@ -826,7 +802,7 @@ export class UIOverlays {
       this.lastDashMax = p.maxDashCharges;
       this.hudDashPips.innerHTML = Array.from(
         { length: p.maxDashCharges },
-        () => '<span class="dash-pip"></span>',
+        () => '<span class="skill-pip"></span>',
       ).join('');
       this.touchDashPips.innerHTML = Array.from(
         { length: p.maxDashCharges },
@@ -842,6 +818,7 @@ export class UIOverlays {
       touchPipNodes[i].classList.toggle('ready', i < p.dashCharges);
     }
     this.touchDashBtn.classList.toggle('cooldown', p.dashCharges <= 0);
+    this.hudDashWidget.classList.toggle('cooldown', p.dashCharges <= 0);
 
     // Burrow ring (burrowCooldownRatio: 1 = ready, 0 = just entered cooldown)
     const burrowActive = p.burrowState !== 'none';
@@ -849,7 +826,6 @@ export class UIOverlays {
     const burrowReady = !burrowActive && readyRatio >= 0.99;
     this.hudBurrowWidget.classList.toggle('burrowing', burrowActive);
     this.hudBurrowWidget.classList.toggle('cooldown', !burrowActive && !burrowReady);
-    this.hudBurrowStatus.textContent = burrowActive ? '潜' : this.isMobileMode ? '潜' : 'K';
     this.touchBurrowBtn.classList.toggle('burrowing', burrowActive);
     this.touchBurrowBtn.classList.toggle('cooldown', !burrowActive && !burrowReady);
     this.touchBurrowBtn.style.setProperty('--cd-progress', (burrowActive ? 1 : readyRatio).toFixed(3));
@@ -859,39 +835,35 @@ export class UIOverlays {
         ? '就绪'
         : `${Math.floor(readyRatio * 100)}%`;
     if (this.hudBurrowRing) {
-      const offset = burrowActive ? 0 : (1 - readyRatio) * BURROW_RING_CIRCUMFERENCE;
+      const offset = burrowActive ? 0 : (1 - readyRatio) * RING_LENGTH;
       this.hudBurrowRing.style.strokeDashoffset = offset.toFixed(1);
     }
 
     // Ultimate meter
     const ultPct = Math.max(0, Math.min(100, (p.ultCharge / Math.max(1, p.maxUltCharge)) * 100));
     const ultReady = ultPct >= 99.5;
-    this.hudUltFill.style.width = `${ultPct.toFixed(1)}%`;
-    this.hudUltLabel.textContent = ultReady ? 'READY!' : `${Math.floor(ultPct)}%`;
+    this.hudUltRing.style.strokeDashoffset = ((1 - ultPct / 100) * RING_LENGTH).toFixed(1);
     this.hudUltWidget.classList.toggle('ready', ultReady);
-    this.touchUltPct.textContent = ultReady ? 'READY' : `${Math.floor(ultPct)}%`;
+    this.touchUltPct.textContent = ultReady ? '就绪' : `${Math.floor(ultPct)}%`;
     this.touchUltBtn.classList.toggle('ready', ultReady);
     this.touchUltBtn.style.setProperty('--ult-progress', (ultPct / 100).toFixed(3));
 
     // Guaranteed Crit badge
     this.hudCritIndicator.hidden = !p.guaranteedCrit;
 
-    // Style Rank
+    // Combo: only on screen while there is one
     const st = state.style;
-    const rankDisplay = st.rank === 'SSS' ? 'SSS!' : st.rank;
-    this.hudStyleRank.textContent = rankDisplay;
-    this.hudStyleCard.className = `style-card rank-${st.rank}`;
-    this.hudStyleCombo.textContent = `${st.comboCount} HIT`;
-    this.hudStyleScore.textContent = `${Math.floor(state.telemetry.score).toLocaleString()} PTS`;
-    const styleFillPct =
-      st.rank === 'SSS'
-        ? 100
-        : Math.max(0, Math.min(100, (st.score / Math.max(1, st.nextThreshold)) * 100));
-    this.hudStyleFill.style.width = `${styleFillPct.toFixed(1)}%`;
-
-    // Mute button state
-    this.btnHudMute.textContent = state.settings.muted ? '🔇' : '🔊';
-    this.btnHudMute.setAttribute('aria-pressed', String(state.settings.muted));
+    this.hudStyleCard.hidden = st.comboCount < 2;
+    this.hudStyleCard.className = `combo rank-${st.rank} tier-${comboTier(st.comboCount)}`;
+    this.hudStyleRank.textContent = st.rank;
+    this.hudStyleCombo.textContent = String(st.comboCount);
+    if (st.comboCount > this.lastCombo) {
+      this.hudStyleCombo.getAnimations?.().forEach((a) => a.cancel());
+      this.hudStyleCombo.animate?.([{ transform: 'scale(1.28)' }, { transform: 'scale(1)' }], { duration: 130, easing: 'ease-out' });
+    }
+    this.lastCombo = st.comboCount;
+    const fill = st.rank === 'SSS' ? 1 : Math.max(0, Math.min(1, st.score / Math.max(1, st.nextThreshold)));
+    this.hudStyleFill.style.transform = `scaleX(${fill.toFixed(3)})`;
 
     // Active Build Icon Bar
     const buildKey = [
@@ -922,11 +894,11 @@ export class UIOverlays {
     if (state.bossBanner && state.bossBanner.active) {
       const b = state.bossBanner;
       this.bossHud.hidden = false;
-      this.bossName.textContent = `${b.name} · ${b.nameEn}`;
+      this.bossName.textContent = b.name;
       this.bossTitle.textContent = b.title;
       const bossPct = Math.max(0, Math.min(100, (b.hp / Math.max(1, b.maxHp)) * 100));
-      this.bossHpFill.style.width = `${bossPct.toFixed(1)}%`;
-      this.bossHpText.textContent = `${Math.ceil(b.hp)} / ${Math.ceil(b.maxHp)} · PHASE ${b.phase}/${b.totalPhases}`;
+      this.bossHpFill.style.transform = `scaleX(${(bossPct / 100).toFixed(3)})`;
+      this.bossHpText.textContent = `${Math.ceil(bossPct)}%`;
       this.bossPhasePips.innerHTML = Array.from(
         { length: b.totalPhases },
         (_, i) => `<span class="boss-phase-pip${i < b.phase ? ' active' : ''}"></span>`,
@@ -949,7 +921,7 @@ export class UIOverlays {
         if (left) {
           this.btnDoorLeft.hidden = false;
           this.btnDoorLeft.style.setProperty('--door-accent', left.accent);
-          this.doorLeftIcon.textContent = left.icon;
+          this.doorLeftIcon.innerHTML = icon(left.icon);
           this.doorLeftLabel.textContent = left.label;
           this.doorLeftSub.textContent = left.sublabel;
           if (left.synergyHint) {
@@ -964,7 +936,7 @@ export class UIOverlays {
         if (right) {
           this.btnDoorRight.hidden = false;
           this.btnDoorRight.style.setProperty('--door-accent', right.accent);
-          this.doorRightIcon.textContent = right.icon;
+          this.doorRightIcon.innerHTML = icon(right.icon);
           this.doorRightLabel.textContent = right.label;
           this.doorRightSub.textContent = right.sublabel;
           if (right.synergyHint) {
@@ -978,6 +950,36 @@ export class UIOverlays {
         }
       }
     }
+  }
+
+  /** Top centre: where the hero is and what this room wants. */
+  private renderGoal(state: UIState): void {
+    const o = state.objective;
+    const boss = state.roomInAct >= 4;
+    this.hudRoomBadge.textContent = `${state.endless ? `无尽 ${state.endlessLoop} · ` : ''}第${ACT_NAMES[state.act - 1]}幕 · ${boss ? '首领殿' : state.roomInAct}`;
+    const wave = `波次 ${Math.min(state.waveIndex + 1, state.totalWaves)}/${state.totalWaves}`;
+    let text = wave;
+    let glyph = 'swords';
+    let timer = -1;
+    if (state.chest === 'ambush') [text, glyph] = ['击败宝箱伏兵', 'chest'];
+    else if (state.roomCleared) [text, glyph] = [state.chest === 'ready' ? '可斩开诅咒宝箱' : '已肃清', state.chest === 'ready' ? 'chest' : 'check'];
+    else if (boss) [text, glyph] = ['首领战', 'skull'];
+    else if (o.kind === 'survive') {
+      [text, glyph] = [`坚守 ${Math.ceil(o.timeLeft)} 秒`, o.icon];
+      timer = o.timeLeft / o.duration;
+    } else if (o.kind === 'bounty' && o.status === 'active') {
+      [text, glyph] = [`悬赏 ${Math.ceil(o.timeLeft)} 秒`, o.icon];
+      timer = o.timeLeft / o.duration;
+    } else if (o.kind === 'bounty') [text, glyph] = [`${o.status === 'won' ? '悬赏达成' : '悬赏逾期'} · ${wave}`, o.icon];
+    else if (o.kind === 'cursed') [text, glyph] = [`诅咒宝箱 · ${wave}`, o.icon];
+    if (this.hudWaveBadge.textContent !== text) this.hudWaveBadge.textContent = text;
+    if (glyph !== this.lastGoalIcon) {
+      this.lastGoalIcon = glyph;
+      this.hudGoalIcon.innerHTML = icon(glyph);
+    }
+    this.hudGoalLine.classList.toggle('urgent', timer >= 0 && o.timeLeft < 6);
+    this.hudGoalTimer.hidden = timer < 0;
+    if (timer >= 0) this.hudGoalFill.style.transform = `scaleX(${timer.toFixed(3)})`;
   }
 
   private renderOnboarding(state: UIState): void {
@@ -1007,7 +1009,11 @@ export class UIOverlays {
         node.classList.toggle('done', done);
         const checkEl = node.querySelector<HTMLElement>('.onboarding-check');
         if (checkEl) {
-          checkEl.textContent = done ? '✓' : '○';
+          const want = done ? 'check' : 'ring';
+          if (checkEl.dataset.state !== want) {
+            checkEl.dataset.state = want;
+            checkEl.innerHTML = icon(want);
+          }
         }
       }
     }
@@ -1028,8 +1034,8 @@ export class UIOverlays {
       if (!duo) continue;
       badges.push(
         `<div class="build-badge duo" tabindex="0" style="--badge-accent: ${duo.color}">
-          <span aria-hidden="true">${duo.icon}</span>
-          <div class="build-badge-tooltip"><strong>${escapeHtml(duo.name)} · DUO</strong><span>${escapeHtml(duo.description)}</span></div>
+          <span aria-hidden="true">${icon(duo.icon)}</span>
+          <div class="build-badge-tooltip"><strong>${escapeHtml(duo.name)} · 双重神佑</strong><span>${escapeHtml(duo.description)}</span></div>
         </div>`,
       );
     }
@@ -1045,7 +1051,7 @@ export class UIOverlays {
       const stackLabel = count > 1 ? ` ×${count}` : '';
       badges.push(
         `<div class="build-badge" tabindex="0" style="--badge-accent: ${boon.color}">
-          <span aria-hidden="true">${boon.icon}</span>
+          <span aria-hidden="true">${icon(boon.icon)}</span>
           <div class="build-badge-tooltip"><strong>${escapeHtml(boon.name)}${stackLabel}</strong><span>${escapeHtml(boon.description)}</span></div>
         </div>`,
       );
@@ -1056,8 +1062,8 @@ export class UIOverlays {
       if (!c) continue;
       badges.push(
         `<div class="build-badge chaos" tabindex="0" style="--badge-accent: ${c.accent}">
-          <span aria-hidden="true">${c.icon}</span>
-          <div class="build-badge-tooltip"><strong>${escapeHtml(c.name)} · 混沌</strong><span>▲ ${escapeHtml(c.upside)}<br/>▼ ${escapeHtml(c.downside)}</span></div>
+          <span aria-hidden="true">${icon(c.icon)}</span>
+          <div class="build-badge-tooltip"><strong>${escapeHtml(c.name)} · 混沌</strong><span>${icon('up', 'good')} ${escapeHtml(c.upside)}<br/>${icon('down', 'bad')} ${escapeHtml(c.downside)}</span></div>
         </div>`,
       );
     }
@@ -1067,7 +1073,7 @@ export class UIOverlays {
       if (!m) continue;
       badges.push(
         `<div class="build-badge" tabindex="0" style="--badge-accent: ${m.accent}">
-          <span aria-hidden="true">${m.icon}</span>
+          <span aria-hidden="true">${icon(m.icon)}</span>
           <div class="build-badge-tooltip"><strong>${escapeHtml(m.name)} · 锻造</strong><span>${escapeHtml(m.description)}</span></div>
         </div>`,
       );
@@ -1078,7 +1084,7 @@ export class UIOverlays {
       if (!r) continue;
       badges.push(
         `<div class="build-badge" tabindex="0" style="--badge-accent: ${r.accent}">
-          <span aria-hidden="true">${r.icon}</span>
+          <span aria-hidden="true">${icon(r.icon)}</span>
           <div class="build-badge-tooltip"><strong>${escapeHtml(r.name)}</strong><span>${escapeHtml(r.description)}</span></div>
         </div>`,
       );
@@ -1095,29 +1101,13 @@ export class UIOverlays {
     const draft = state.draft;
     if (!draft) return;
 
-    const key = [
-      draft.kind,
-      draft.title,
-      draft.rerollCost,
-      draft.canReroll,
-      Math.floor(state.player.gold),
-      this.isMobileMode ? 'm' : 'd',
-      draft.options
-        .map((o) => `${o.id}:${o.stackCount ?? 0}:${o.synergyHint ?? ''}`)
-        .join(','),
-    ].join('|');
+    const offerKey = draft.options.map((o) => `${o.id}:${o.stackCount ?? 0}`).join(',');
+    const key = [draft.kind, draft.title, draft.rerollCost, draft.canReroll, Math.floor(state.player.gold), this.isMobileMode ? 'm' : 'd', offerKey].join('|');
     if (key === this.lastDraftKey) return;
     this.lastDraftKey = key;
+    this.picking = false;
 
-    const panel = this.overlayDraft.querySelector<HTMLElement>('.draft-panel');
-    panel?.style.setProperty('--draft-accent', draft.accent);
-
-    this.draftEyebrow.textContent =
-      draft.kind === 'chaos'
-        ? 'CHAOS PACT · 高风险整活'
-        : draft.kind === 'forge'
-          ? 'ASHEN ANVIL · 武器锻造'
-          : 'DIVINE OFFERING · 神佑赐福';
+    this.overlayDraft.style.setProperty('--draft-accent', draft.accent);
     this.draftTitle.textContent = draft.title;
     this.draftSubtitle.textContent = draft.subtitle;
     this.draftGold.textContent = `${Math.floor(state.player.gold)}`;
@@ -1128,62 +1118,51 @@ export class UIOverlays {
 
     this.draftCards.innerHTML = draft.options
       .map((opt, idx) => {
-        const isDuo = opt.kind === 'duo';
-        const stackHtml =
-          opt.stackCount && opt.stackCount > 0
-            ? `<span class="draft-stack-badge">已有 ×${opt.stackCount}</span>`
-            : '';
-        const synergyText = opt.synergyHint
-          ? opt.synergyHint.startsWith('✦')
-            ? opt.synergyHint
-            : `✦ ${opt.synergyHint}`
-          : '';
-        const synergyHtml = synergyText
-          ? `<div class="draft-synergy-hint">${escapeHtml(synergyText)}</div>`
-          : '';
-        const downsideHtml = opt.downside
-          ? `<div class="draft-downside">⚠ 代价：${escapeHtml(opt.downside)}</div>`
-          : '';
-        const pickLabel = this.isMobileMode ? '点击选择' : `[${idx + 1}] 选择`;
+        const hints = [
+          opt.technique ? `<span class="tarot-hint is-technique">${icon('swords')}改变招式</span>` : '',
+          opt.synergyHint ? `<span class="tarot-hint is-synergy">${icon('spark')}${escapeHtml(opt.synergyHint.replace(/^✦\s*/, ''))}</span>` : '',
+          opt.downside ? `<span class="tarot-hint is-price">${icon('warn')}代价：${escapeHtml(opt.downside)}</span>` : '',
+          opt.stackCount ? `<span class="tarot-hint">已有 ${opt.stackCount} 层</span>` : '',
+        ].join('');
         return `
-          <button
-            type="button"
-            class="draft-card${isDuo ? ' is-duo' : ''}${synergyHtml ? ' has-synergy' : ''}"
-            data-option-id="${escapeHtml(opt.id)}"
-            style="--card-accent: ${opt.color}"
-          >
-            <div class="draft-card-top">
-              <span class="draft-card-icon" aria-hidden="true">${opt.icon}</span>
-              <div class="draft-card-badges">
-                <div class="draft-badge-row">
-                  <span class="rarity-badge">${escapeHtml(rarityLabel(opt.rarity))}</span>
-                  ${stackHtml}
-                </div>
-                <span class="draft-tag">${escapeHtml(opt.tag)}</span>
-              </div>
-            </div>
-            <div>
-              <h3 class="draft-card-name">${escapeHtml(opt.name)}</h3>
-              <div class="draft-card-en">${escapeHtml(opt.nameEn)}</div>
-            </div>
-            <p class="draft-card-desc">${escapeHtml(opt.description)}</p>
-            ${synergyHtml}
-            ${downsideHtml}
-            <div class="draft-pick-cue">
-              <span>${escapeHtml(opt.subtitle)}</span>
-              <span>${pickLabel}</span>
-            </div>
-          </button>
-        `;
+          <button type="button" class="tarot rarity-${opt.rarity}" data-option-id="${escapeHtml(opt.id)}" style="--card-accent: ${opt.color}; --i: ${idx}">
+            <span class="tarot-rarity">${escapeHtml(rarityLabel(opt.rarity))}</span>
+            <span class="tarot-art">
+              <svg class="tarot-sigil" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54"/><circle cx="60" cy="60" r="46" stroke-dasharray="2 5"/><path d="M60 2l7 12-7 12-7-12ZM60 94l7 12-7 12-7-12ZM2 60l12-7 12 7-12 7ZM94 60l12-7 12 7-12 7Z"/></svg>
+              ${icon(opt.icon)}
+            </span>
+            <span class="tarot-copy">
+              <strong class="tarot-name">${escapeHtml(opt.name)}</strong>
+              <span class="tarot-desc">${escapeHtml(opt.description)}</span>
+              ${hints ? `<span class="tarot-hints">${hints}</span>` : ''}
+            </span>
+            ${this.isMobileMode ? '' : `<kbd class="tarot-key">${idx + 1}</kbd>`}
+          </button>`;
       })
       .join('');
 
-    this.draftCards.querySelectorAll<HTMLButtonElement>('.draft-card').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.optionId;
-        if (id) this.cb.onPickDraft(id);
-      });
+    // Cards turn over once per offer, not when only the wallet changes
+    this.draftCards.classList.toggle('deal', offerKey !== this.lastOfferKey);
+    this.lastOfferKey = offerKey;
+    this.draftCards.querySelectorAll<HTMLButtonElement>('.tarot').forEach((btn) => {
+      btn.addEventListener('click', () => this.pickCard(btn));
     });
+  }
+
+  /** The chosen card flares and the others fall away before the run goes on. */
+  private pickCard(card: HTMLButtonElement): void {
+    const id = card.dataset.optionId;
+    if (!id || this.picking) return;
+    this.picking = true;
+    this.lastOfferKey = '';
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    this.draftCards.classList.remove('deal');
+    this.draftCards.querySelectorAll('.tarot').forEach((c) => c.classList.add(c === card ? 'chosen' : 'folded'));
+    window.setTimeout(() => {
+      this.picking = false;
+      this.lastDraftKey = '';
+      this.cb.onPickDraft(id);
+    }, calm ? 0 : PICK_ANIMATION_MS);
   }
 
   private renderShop(state: UIState): void {
@@ -1211,9 +1190,9 @@ export class UIOverlays {
       .map((offer) => {
         const unaffordable = !offer.purchased && gold < offer.price;
         const shortfall = unaffordable ? Math.ceil(offer.price - gold) : 0;
-        const priceText = offer.purchased ? '已售罄' : `${offer.price} 🪙`;
+        const priceText = offer.purchased ? '已售罄' : `${icon('coin')}${offer.price}`;
         const shortfallHtml = unaffordable
-          ? `<div class="shop-shortfall">还差 ${shortfall} 金币</div>`
+          ? `<div class="shop-shortfall">还差 ${shortfall}</div>`
           : '';
         return `
           <button
@@ -1225,7 +1204,7 @@ export class UIOverlays {
             ${offer.purchased || unaffordable ? 'disabled' : ''}
           >
             <div class="shop-offer-head">
-              <span class="shop-offer-icon" aria-hidden="true">${offer.icon}</span>
+              <span class="shop-offer-icon" aria-hidden="true">${icon(offer.icon)}</span>
               <span class="shop-offer-price${unaffordable ? ' unaffordable' : ''}">${priceText}</span>
             </div>
             <div class="shop-offer-name">${escapeHtml(offer.name)}</div>
@@ -1276,9 +1255,9 @@ export class UIOverlays {
       ls.boonCount + ls.duoCount + ls.chaosCount + ls.modCount + ls.relicCount;
 
     this.pauseSummary.innerHTML = `
-      <div>当前位置<strong>${state.endless ? `L${state.endlessLoop} ` : ''}ACT ${toActRoman(state.act)} · ${state.act}-${state.roomInAct}</strong></div>
-      <div>生命 / 金币<strong>${Math.ceil(p.hp)}/${Math.ceil(p.maxHp)} · ${Math.floor(p.gold)} 🪙</strong></div>
-      <div>风格巅峰<strong>${state.style.peakRank === 'SSS' ? 'SSS!' : state.style.peakRank}</strong></div>
+      <div>当前位置<strong>${state.endless ? `L${state.endlessLoop} ` : ''}第${ACT_NAMES[state.act - 1]}幕 · ${state.roomInAct}</strong></div>
+      <div>生命 / 金币<strong>${Math.ceil(p.hp)}/${Math.ceil(p.maxHp)} · ${Math.floor(p.gold)} ${icon('coin')}</strong></div>
+      <div>风格巅峰<strong>${state.style.peakRank === 'SSS' ? 'SSS' : state.style.peakRank}</strong></div>
       <div>当前兵器<strong>${escapeHtml(getWeaponDef(p.weaponId).name)}</strong></div>
     `;
 
@@ -1326,7 +1305,7 @@ export class UIOverlays {
       if (!duo) continue;
       buildCards.push(`
         <article class="pause-build-item is-duo" style="--item-accent: ${duo.color}">
-          <span class="pause-build-icon" aria-hidden="true">${duo.icon}</span>
+          <span class="pause-build-icon" aria-hidden="true">${icon(duo.icon)}</span>
           <div class="pause-build-body">
             <div class="pause-build-head">
               <strong>${escapeHtml(duo.name)}</strong>
@@ -1348,7 +1327,7 @@ export class UIOverlays {
       const pillText = count > 1 ? `神佑 ×${count}` : ELEMENT_META[boon.element].name;
       buildCards.push(`
         <article class="pause-build-item" style="--item-accent: ${boon.color}">
-          <span class="pause-build-icon" aria-hidden="true">${boon.icon}</span>
+          <span class="pause-build-icon" aria-hidden="true">${icon(boon.icon)}</span>
           <div class="pause-build-body">
             <div class="pause-build-head">
               <strong>${escapeHtml(boon.name)}</strong>
@@ -1365,13 +1344,13 @@ export class UIOverlays {
       if (!c) continue;
       buildCards.push(`
         <article class="pause-build-item is-chaos" style="--item-accent: ${c.accent}">
-          <span class="pause-build-icon" aria-hidden="true">${c.icon}</span>
+          <span class="pause-build-icon" aria-hidden="true">${icon(c.icon)}</span>
           <div class="pause-build-body">
             <div class="pause-build-head">
               <strong>${escapeHtml(c.name)}</strong>
               <span class="pause-build-pill">混沌契约</span>
             </div>
-            <p>▲ ${escapeHtml(c.upside)} · ▼ ${escapeHtml(c.downside)}</p>
+            <p>${icon('up', 'good')} ${escapeHtml(c.upside)} · ${icon('down', 'bad')} ${escapeHtml(c.downside)}</p>
           </div>
         </article>
       `);
@@ -1382,7 +1361,7 @@ export class UIOverlays {
       if (!m) continue;
       buildCards.push(`
         <article class="pause-build-item" style="--item-accent: ${m.accent}">
-          <span class="pause-build-icon" aria-hidden="true">${m.icon}</span>
+          <span class="pause-build-icon" aria-hidden="true">${icon(m.icon)}</span>
           <div class="pause-build-body">
             <div class="pause-build-head">
               <strong>${escapeHtml(m.name)}</strong>
@@ -1399,7 +1378,7 @@ export class UIOverlays {
       if (!r) continue;
       buildCards.push(`
         <article class="pause-build-item" style="--item-accent: ${r.accent}">
-          <span class="pause-build-icon" aria-hidden="true">${r.icon}</span>
+          <span class="pause-build-icon" aria-hidden="true">${icon(r.icon)}</span>
           <div class="pause-build-body">
             <div class="pause-build-head">
               <strong>${escapeHtml(r.name)}</strong>
@@ -1430,24 +1409,23 @@ export class UIOverlays {
     const panel = this.overlayEnd.querySelector<HTMLElement>('.end-panel');
     panel?.style.setProperty('--end-accent', isVictory ? PALETTE.gold : PALETTE.crimson);
 
-    this.endEyebrow.textContent = isVictory ? 'BLOODMOON SEVERED' : 'CLAIMED BY THE BLOODMOON';
     this.endTitle.textContent = isVictory
       ? state.endless
         ? `无尽血月第 ${state.endlessLoop} 轮制霸`
-        : '血月斩断 · VICTORY'
-      : '血月吞噬 · FALLEN';
+        : '血月斩断'
+      : '葬于血月';
 
     const weapon = getWeaponDef(p.weaponId);
     this.endSubtitle.textContent = isVictory
       ? `你以「${weapon.name}」斩落血月君王！可继续挑战愈发狂暴的无尽血月模式。`
-      : `手持「${weapon.name}」倒在 ACT ${toActRoman(state.act)} 第 ${state.roomInAct} 室——所有战绩已铭刻于图鉴。`;
+      : `手持「${weapon.name}」倒在 第${ACT_NAMES[state.act - 1]}幕第 ${state.roomInAct} 室——所有战绩已铭刻于图鉴。`;
 
     this.btnEndEndless.hidden = !isVictory;
 
     this.endTelemetry.innerHTML = `
-      <div class="telemetry-card"><span class="telemetry-label">抵达关卡</span><span class="telemetry-val">${state.endless ? `L${state.endlessLoop} ` : ''}ACT ${toActRoman(state.act)}-${state.roomInAct}</span></div>
+      <div class="telemetry-card"><span class="telemetry-label">抵达关卡</span><span class="telemetry-val">${state.endless ? `L${state.endlessLoop} ` : ''}第${ACT_NAMES[state.act - 1]}幕 ${state.roomInAct}</span></div>
       <div class="telemetry-card"><span class="telemetry-label">最终得分</span><span class="telemetry-val">${Math.floor(t.score).toLocaleString()}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">风格巅峰</span><span class="telemetry-val">${t.peakStyleRank === 'SSS' ? 'SSS!' : t.peakStyleRank}</span></div>
+      <div class="telemetry-card"><span class="telemetry-label">风格巅峰</span><span class="telemetry-val">${t.peakStyleRank === 'SSS' ? 'SSS' : t.peakStyleRank}</span></div>
       <div class="telemetry-card"><span class="telemetry-label">弹反次数</span><span class="telemetry-val">${t.parries}</span></div>
       <div class="telemetry-card"><span class="telemetry-label">完美闪避</span><span class="telemetry-val">${t.perfectDodges}</span></div>
       <div class="telemetry-card"><span class="telemetry-label">总输出伤害</span><span class="telemetry-val">${Math.floor(t.damageDealt).toLocaleString()}</span></div>
@@ -1459,25 +1437,25 @@ export class UIOverlays {
     for (const id of p.activeDuos) {
       const d = getDuoBoonById(id);
       if (d) {
-        chips.push(`<span class="end-build-chip" style="--chip-accent: ${d.color}">${d.icon} ${escapeHtml(d.name)}</span>`);
+        chips.push(`<span class="end-build-chip" style="--chip-accent: ${d.color}">${icon(d.icon)} ${escapeHtml(d.name)}</span>`);
       }
     }
     for (const id of new Set(p.activeBoons)) {
       const b = getBoonById(id);
       if (b) {
-        chips.push(`<span class="end-build-chip" style="--chip-accent: ${b.color}">${b.icon} ${escapeHtml(b.name)}</span>`);
+        chips.push(`<span class="end-build-chip" style="--chip-accent: ${b.color}">${icon(b.icon)} ${escapeHtml(b.name)}</span>`);
       }
     }
     for (const id of p.activeChaos) {
       const c = getChaosById(id);
       if (c) {
-        chips.push(`<span class="end-build-chip" style="--chip-accent: ${c.accent}">${c.icon} ${escapeHtml(c.name)}</span>`);
+        chips.push(`<span class="end-build-chip" style="--chip-accent: ${c.accent}">${icon(c.icon)} ${escapeHtml(c.name)}</span>`);
       }
     }
     for (const id of p.weaponMods) {
       const m = getWeaponModById(id);
       if (m) {
-        chips.push(`<span class="end-build-chip" style="--chip-accent: ${m.accent}">${m.icon} ${escapeHtml(m.name)}</span>`);
+        chips.push(`<span class="end-build-chip" style="--chip-accent: ${m.accent}">${icon(m.icon)} ${escapeHtml(m.name)}</span>`);
       }
     }
     this.endBuildList.innerHTML =
@@ -1514,7 +1492,7 @@ export class UIOverlays {
         (m) => `
           <article class="codex-card" style="--entry-accent: ${m.accent}">
             <div class="codex-card-head">
-              <span class="codex-card-title">${m.icon} ${escapeHtml(m.name)}</span>
+              <span class="codex-card-title">${icon(m.icon)} ${escapeHtml(m.name)}</span>
               <span class="codex-pill">${escapeHtml(m.tag)}</span>
             </div>
             <p class="codex-card-desc">${escapeHtml(m.description)}</p>
@@ -1536,8 +1514,8 @@ export class UIOverlays {
         (d) => `
           <article class="codex-card" style="--entry-accent: ${d.color}">
             <div class="codex-card-head">
-              <span class="codex-card-title">${d.icon} ${escapeHtml(d.name)}</span>
-              <span class="codex-pill">双重神佑 DUO</span>
+              <span class="codex-card-title">${icon(d.icon)} ${escapeHtml(d.name)}</span>
+              <span class="codex-pill">双重神佑</span>
             </div>
             <p class="codex-card-desc">${escapeHtml(d.description)}</p>
           </article>
@@ -1552,7 +1530,7 @@ export class UIOverlays {
               (b) => `
                 <article class="codex-card" style="--entry-accent: ${b.color}">
                   <div class="codex-card-head">
-                    <span class="codex-card-title">${b.icon} ${escapeHtml(b.name)}</span>
+                    <span class="codex-card-title">${icon(b.icon)} ${escapeHtml(b.name)}</span>
                     <span class="codex-pill">${escapeHtml(rarityLabel(b.rarity))}</span>
                   </div>
                   <p class="codex-card-desc">${escapeHtml(b.description)}</p>
@@ -1561,7 +1539,7 @@ export class UIOverlays {
             )
             .join('');
           return `
-            <h3 class="codex-section-title">${info.icon} ${escapeHtml(info.name)} · ${escapeHtml(info.patron)}</h3>
+            <h3 class="codex-section-title">${icon(info.icon)} ${escapeHtml(info.name)} · ${escapeHtml(info.patron)}</h3>
             <div class="codex-grid">${cards}</div>
           `;
         })
@@ -1580,11 +1558,11 @@ export class UIOverlays {
         (c) => `
           <article class="codex-card" style="--entry-accent: ${c.accent}">
             <div class="codex-card-head">
-              <span class="codex-card-title">${c.icon} ${escapeHtml(c.name)}</span>
-              <span class="codex-pill">${escapeHtml(c.nameEn)}</span>
+              <span class="codex-card-title">${icon(c.icon)} ${escapeHtml(c.name)}</span>
+              <span class="codex-pill">混沌</span>
             </div>
-            <p class="codex-card-desc">▲ ${escapeHtml(c.upside)}</p>
-            <p class="codex-card-sub">▼ ${escapeHtml(c.downside)}</p>
+            <p class="codex-card-desc">${icon('up', 'good')} ${escapeHtml(c.upside)}</p>
+            <p class="codex-card-sub">${icon('down', 'bad')} ${escapeHtml(c.downside)}</p>
           </article>
         `,
       ).join('');
@@ -1593,8 +1571,8 @@ export class UIOverlays {
         (r) => `
           <article class="codex-card" style="--entry-accent: ${r.accent}">
             <div class="codex-card-head">
-              <span class="codex-card-title">${r.icon} ${escapeHtml(r.name)}</span>
-              <span class="codex-pill">${r.price} 🪙</span>
+              <span class="codex-card-title">${icon(r.icon)} ${escapeHtml(r.name)}</span>
+              <span class="codex-pill">${icon('coin')}${r.price}</span>
             </div>
             <p class="codex-card-desc">${escapeHtml(r.description)}</p>
           </article>
@@ -1615,8 +1593,8 @@ export class UIOverlays {
       (b) => `
         <article class="codex-card" style="--entry-accent: ${b.color}">
           <div class="codex-card-head">
-            <span class="codex-card-title">💀 ${escapeHtml(b.name)}</span>
-            <span class="codex-pill">ACT ${toActRoman(b.act)} · HP ${b.hp}${b.isTwinBoss ? '×2' : ''}</span>
+            <span class="codex-card-title">${icon('skull')} ${escapeHtml(b.name)}</span>
+            <span class="codex-pill">第${ACT_NAMES[b.act - 1]}幕 · HP ${b.hp}${b.isTwinBoss ? '×2' : ''}</span>
           </div>
           <p class="codex-card-desc">${escapeHtml(b.title)} — ${escapeHtml(b.description)}</p>
         </article>
@@ -1644,10 +1622,10 @@ export class UIOverlays {
               return `
                 <article class="codex-card" style="--entry-accent: ${r.victory ? PALETTE.gold : PALETTE.crimson}">
                   <div class="codex-card-head">
-                    <span class="codex-card-title">${r.victory ? '🏆 通关' : '💀 陨落'} · ${escapeHtml(w.name)}</span>
-                    <span class="codex-pill">${r.score.toLocaleString()} PTS</span>
+                    <span class="codex-card-title">${r.victory ? '通关' : '陨落'} · ${escapeHtml(w.name)}</span>
+                    <span class="codex-pill">${r.score.toLocaleString()} 分</span>
                   </div>
-                  <p class="codex-card-desc">ACT ${r.actReached}-${r.roomReached} · 风格 ${r.peakStyle} · 弹反 ${r.parries} · 极闪 ${r.perfectDodges} · 耗时 ${formatDuration(r.durationSec)}</p>
+                  <p class="codex-card-desc">第${ACT_NAMES[r.actReached - 1] ?? r.actReached}幕 第 ${r.roomReached} 室 · 风格 ${r.peakStyle} · 弹反 ${r.parries} · 极闪 ${r.perfectDodges} · 耗时 ${formatDuration(r.durationSec)}</p>
                 </article>
               `;
             })

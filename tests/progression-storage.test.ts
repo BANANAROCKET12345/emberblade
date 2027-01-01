@@ -27,7 +27,7 @@ function idleInput(overrides: Partial<InputState> = {}): InputState {
 
 function clearAllWavesInCurrentRoom(ctrl: GameController) {
   const ctx = ctrl.getDebugContext();
-  for (let safety = 0; safety < 20; safety++) {
+  for (let safety = 0; safety < 60; safety++) {
     const alive = ctx.enemies.filter((e) => e.alive);
     if (alive.length === 0) {
       const snap = ctrl.getSnapshot();
@@ -37,6 +37,9 @@ function clearAllWavesInCurrentRoom(ctrl: GameController) {
       // Prevent splitter respawn loops by dealing lethal damage cleanly across iterations
       applyDamageToEnemy(ctx, e, e.hp + e.shield + 999);
     }
+    // A siege ends with its timer, not with the last enemy
+    const siege = ctrl.getSnapshot().objective;
+    if (siege.kind === 'survive') siege.timeLeft = 0.001;
     ctrl.tick(1 / 60, idleInput());
   }
 }

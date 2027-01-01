@@ -80,7 +80,7 @@ export const ELEMENT_META: Record<ElementId, ElementMeta> = {
     patronEn: 'Cinder Forge',
     color: PALETTE.ember,
     accent: PALETTE.gold,
-    icon: '🔥',
+    icon: 'flame',
     tagline: '灼烧叠层 · 熔岩爆裂 · 潜地喷发',
   },
   volt: {
@@ -91,7 +91,7 @@ export const ELEMENT_META: Record<ElementId, ElementMeta> = {
     patronEn: 'Storm Conduit',
     color: PALETTE.volt,
     accent: PALETTE.voltBright,
-    icon: '⚡',
+    icon: 'bolt',
     tagline: '连锁落雷 · 闪避电弧 · 极速过载',
   },
   frost: {
@@ -102,7 +102,7 @@ export const ELEMENT_META: Record<ElementId, ElementMeta> = {
     patronEn: 'Glacial Warden',
     color: PALETTE.frost,
     accent: PALETTE.frostDeep,
-    icon: '❄️',
+    icon: 'snow',
     tagline: '寒霜减速 · 冰封碎裂 · 寒甲护盾',
   },
   blood: {
@@ -113,7 +113,7 @@ export const ELEMENT_META: Record<ElementId, ElementMeta> = {
     patronEn: 'Bloodmoon Covenant',
     color: PALETTE.crimson,
     accent: PALETTE.crimsonBright,
-    icon: '🩸',
+    icon: 'blood',
     tagline: '处决暴击 · 流血狂涌 · 吸血奥义',
   },
 };
@@ -202,6 +202,8 @@ export interface BoonDef {
   icon: string;
   color: string;
   maxStacks: number;
+  /** Changes how a move works instead of only raising numbers. */
+  technique?: boolean;
   effects: Record<string, number | boolean>;
 }
 
@@ -336,6 +338,35 @@ export interface PlayerState {
   activeRelics: string[];
 }
 
+export type RoomObjectiveKind = 'purge' | 'survive' | 'bounty' | 'cursed';
+
+/** What the current room asks for, beyond killing everything. */
+export interface RoomObjectiveState {
+  kind: RoomObjectiveKind;
+  status: 'active' | 'won' | 'lost';
+  timeLeft: number;
+  duration: number;
+  targetUid?: number;
+}
+
+export interface CursedChest {
+  x: number;
+  y: number;
+  /** ready: may be struck open; ambush: guards alive; won: owed a boon; done: spent. */
+  state: 'ready' | 'ambush' | 'won' | 'done';
+}
+
+/** The echo a dash leaves behind; it repeats every swing of the hero. */
+export interface Phantom {
+  x: number;
+  y: number;
+  angle: number;
+  timeLeft: number;
+  duration: number;
+  /** Counts down after each echoed swing, for the pose. */
+  swing: number;
+}
+
 export interface SlashArc {
   id: number;
   x: number;
@@ -352,6 +383,8 @@ export interface SlashArc {
   isUltimate: boolean;
   weaponId?: WeaponId;
   element?: ElementId;
+  /** Grows with the combo (0-3) and makes the trail wider and brighter. */
+  tier?: number;
 }
 
 export interface Projectile {
@@ -373,6 +406,10 @@ export interface Projectile {
   element?: ElementId;
   /** Enemies a piercing projectile already struck (each enemy is hit once). */
   hitUids?: number[];
+  /** Drawn and burning as a flying sword wave. */
+  wave?: boolean;
+  /** Life given back to the hero on hit. */
+  leech?: number;
 }
 
 export type HazardKind =
@@ -385,6 +422,8 @@ export type HazardKind =
   | 'lava_pool';
 
 export interface HazardZone {
+  /** Seconds a player frost ring freezes for, when not the default. */
+  freeze?: number;
   id: number;
   kind: HazardKind;
   x: number;
@@ -451,6 +490,10 @@ export interface EnemyInstance {
   bleedTimer: number;
   hitFlash: number;
   hitKnockback: Vec2;
+  /** Time until this enemy can be slammed into a wall again. */
+  slamCooldown?: number;
+  /** Marked target of a bounty room. */
+  bounty?: boolean;
   alive: boolean;
   elite: boolean;
   scale: number;
@@ -612,7 +655,11 @@ export type CombatEvent =
   | { type: 'revive'; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number; damage: number; color: string }
   | { type: 'frost_shatter'; x: number; y: number; radius: number; damage: number }
-  | { type: 'enemy_die'; x: number; y: number; defId: EnemyArchetypeId | BossId; isBoss: boolean; color: string }
+  | { type: 'enemy_die'; x: number; y: number; defId: EnemyArchetypeId | BossId; isBoss: boolean; color: string; uid: number; vx: number; vy: number }
+  | { type: 'wall_slam'; x: number; y: number; damage: number; angle: number }
+  | { type: 'chest_open'; x: number; y: number }
+  | { type: 'objective'; x: number; y: number; text: string; won: boolean }
+  | { type: 'bullet_cut'; x: number; y: number }
   | { type: 'player_hit'; x: number; y: number; damage: number; blockedByShield: boolean }
   | { type: 'room_clear'; act: number; roomInAct: number }
   | { type: 'door_enter'; side: 'left' | 'right'; rewardType: DoorRewardType }
@@ -665,6 +712,7 @@ export interface DraftOption {
   tag: string;
   stackCount?: number;
   synergyHint?: string;
+  technique?: boolean;
 }
 
 export interface RunTelemetry {
@@ -702,6 +750,10 @@ export interface RenderSnapshot {
   doors: PortalDoor[];
   doorsOpen: boolean;
   roomCleared: boolean;
+  objective: RoomObjectiveState;
+  chest: CursedChest | null;
+  phantom: Phantom | null;
+  orbitBlades: Vec2[];
   waveIndex: number;
   totalWaves: number;
   timeScale: number;
@@ -735,6 +787,9 @@ export interface UIState {
   totalRoomIndex: number;
   endless: boolean;
   endlessLoop: number;
+  objective: RoomObjectiveState & { name: string; brief: string; icon: string };
+  chest: CursedChest['state'] | null;
+  enemiesLeft: number;
   waveIndex: number;
   totalWaves: number;
   roomCleared: boolean;
@@ -904,6 +959,7 @@ export interface SavedRunData {
   roomCleared?: boolean;
   doorRewards?: [DoorRewardType, DoorRewardType];
   revivesLeft?: number;
+  chest?: 'ready' | 'won' | 'done';
 }
 
 export interface TickResult {

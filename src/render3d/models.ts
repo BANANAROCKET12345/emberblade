@@ -4,7 +4,7 @@ import { EnemyArchetypeId, EnemyInstance, PALETTE } from '../types';
 import { ActorUniforms, ball, blade, cone, createActorMaterial, cyl, facet, gem, lathe, PartBuilder, Surface, torus } from './parts';
 import { BRONZE, buildRig, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, rigJobs, SculptJob, STEEL } from './rig';
 import { bladeOutline, lock, P3, Sculpt, sculpt, skirt } from './sculpt';
-import { clamp, damp, lerp, lerpAngle, wx, wz } from './space';
+import { clamp, damp, lerp, lerpAngle, wx, wz, HALF_D, HALF_W } from './space';
 
 // ---------------------------------------------------------------- Shared pieces
 
@@ -633,6 +633,8 @@ export class EnemyModel {
   private phase = Math.random() * 6;
   private spawnT = 0;
   private deathT = 0;
+  private readonly fling = new THREE.Vector3();
+  private tumble = 0;
 
   constructor(e: EnemyInstance) {
     const { material, uniforms } = createActorMaterial(e.elite ? PALETTE.gold : '#5f7488');
@@ -657,13 +659,33 @@ export class EnemyModel {
     return this.deathT >= DEATH_TIME;
   }
 
+  /** Sends the body flying with the force of the killing blow (arena pixels per second). */
+  launch(vx: number, vy: number): void {
+    const v = Math.hypot(vx, vy);
+    if (v < 40) return;
+    const k = Math.min(1, 520 / v) / 40;
+    this.fling.set(vx * k, 2.2 + Math.min(3.4, v / 150), vy * k);
+    this.tumble = (Math.random() < 0.5 ? -1 : 1) * Math.min(7, v / 60);
+  }
+
   /** Plays the dissolve after the simulation has dropped this enemy. */
   updateDeath(dt: number): void {
     this.deathT += dt;
     const t = clamp(this.deathT / DEATH_TIME, 0, 1);
     this.uniforms.uDissolve.value = t;
-    this.root.position.y += dt * 0.35;
-    this.root.rotation.z = t * 0.35;
+    if (this.tumble === 0) {
+      this.root.position.y += dt * 0.35;
+      this.root.rotation.z = t * 0.35;
+      return;
+    }
+    this.fling.y -= dt * 11;
+    this.root.position.addScaledVector(this.fling, dt);
+    this.root.position.y = Math.max(0.1, this.root.position.y);
+    // Bodies stop at the walls instead of sailing through them
+    this.root.position.x = clamp(this.root.position.x, -HALF_W, HALF_W);
+    this.root.position.z = clamp(this.root.position.z, -HALF_D, HALF_D);
+    this.root.rotation.z += dt * this.tumble;
+    this.root.rotation.x += dt * this.tumble * 0.6;
   }
 
   update(e: EnemyInstance, time: number, dt: number): void {

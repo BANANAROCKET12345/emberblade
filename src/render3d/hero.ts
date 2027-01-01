@@ -413,8 +413,9 @@ export class HeroModel {
   private readonly drapes: Drape[];
   private readonly cloth: THREE.Material;
 
-  constructor() {
-    const { material, uniforms } = createActorMaterial('#8fa3b8');
+  /** `echo` builds the see-through double left behind by a dash. */
+  constructor(private readonly echo = false) {
+    const { material, uniforms } = createActorMaterial(echo ? PALETTE.volt : '#8fa3b8');
     this.material = material;
     this.uniforms = uniforms;
     this.cloth = createActorMaterial('#8fa3b8', { cloth: true, uniforms }).material;
@@ -482,6 +483,13 @@ export class HeroModel {
 
     this.uniforms.uFlash.value = clamp(p.hitFlash / 0.22, 0, 1) * 0.75;
     this.uniforms.uGlow.value = p.guaranteedCritTimer > 0 ? 2.1 + Math.sin(time * 14) * 0.6 : 1 + spin * 1.6;
+    if (this.echo) {
+      this.uniforms.uDissolve.value = 0.42 + Math.sin(time * 23) * 0.03;
+      this.uniforms.uGlow.value = 2.6;
+      this.uniforms.uFlashColor.value.set(PALETTE.volt);
+      this.uniforms.uFlash.value = 0.55;
+      return;
+    }
     this.uniforms.uDissolve.value = p.alive ? 0 : clamp(this.uniforms.uDissolve.value + dt * 0.8, 0.05, 1);
   }
 

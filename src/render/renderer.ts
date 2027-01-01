@@ -1,3 +1,4 @@
+import { drawIcon } from '../ui/icons';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
@@ -1106,7 +1107,7 @@ export class ArenaRenderer implements GameRenderer {
         ctx.textBaseline = 'middle';
         ctx.font = '800 15.5px "Noto Sans SC", system-ui, sans-serif';
         ctx.fillStyle = PALETTE.ivory;
-        ctx.fillText(`${door.icon} ${door.label}`, cx, badgeY - 7);
+        ctx.fillText(door.label, cx, badgeY - 7);
 
         ctx.font = '700 11.5px "Noto Sans SC", system-ui, sans-serif';
         ctx.fillStyle = nearPlayer ? PALETTE.gold : door.accent;
@@ -1131,7 +1132,7 @@ export class ArenaRenderer implements GameRenderer {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = PALETTE.ivory;
-        ctx.fillText(`${door.icon} ${door.label} [${keyTag}]`, cx, badgeY + 0.5);
+        ctx.fillText(`${door.label} [${keyTag}]`, cx, badgeY + 0.5);
         ctx.restore();
       }
     } else {
@@ -1149,7 +1150,7 @@ export class ArenaRenderer implements GameRenderer {
       ctx.font = '700 13px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(door.icon, cx, y + h * 0.5 + 1);
+      drawIcon(ctx, door.icon, cx, y + h * 0.5, 26, door.accent);
       ctx.restore();
     }
 

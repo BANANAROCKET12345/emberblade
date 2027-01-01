@@ -183,6 +183,8 @@ describe('EMBERBLADE — UX Flow, Ergonomics, Build Visibility & Onboarding', ()
     // Clear any wave 2 that spawned
     for (let safety = 0; safety < 10; safety++) {
       if (ctrl.getSnapshot().roomCleared) break;
+      const siege = ctrl.getSnapshot().objective;
+      if (siege.kind === 'survive') siege.timeLeft = 0.001;
       for (const e of ctx.enemies) {
         applyDamageToEnemy(ctx, e, e.hp + e.shield + 999);
       }
@@ -213,8 +215,10 @@ describe('EMBERBLADE — UX Flow, Ergonomics, Build Visibility & Onboarding', ()
     ctrl.pickDraftOption(voltOptions[0].id);
 
     // Clear Room 2 to test BOTH PortalDoor synergyHint (eligible Duo) AND Duo option + owned stackCount >= 1
-    for (let safety = 0; safety < 15; safety++) {
+    for (let safety = 0; safety < 60; safety++) {
       if (ctrl.getSnapshot().roomCleared) break;
+      const siege = ctrl.getSnapshot().objective;
+      if (siege.kind === 'survive') siege.timeLeft = 0.001;
       for (const e of ctx.enemies) {
         applyDamageToEnemy(ctx, e, e.hp + e.shield + 999);
       }
@@ -239,6 +243,8 @@ describe('EMBERBLADE — UX Flow, Ergonomics, Build Visibility & Onboarding', ()
       'ember_pyro_detonate',
       'ember_solar_parry',
       'ember_inferno_nova',
+      'ember_flying_edge',
+      'ember_falling_star',
     ];
     for (const id of allEmberIds) {
       if (!ctx.player.activeBoons.includes(id)) {
@@ -267,7 +273,7 @@ describe('EMBERBLADE — UX Flow, Ergonomics, Build Visibility & Onboarding', ()
     ctrl2.startNewRun('katana');
     const ctx2 = ctrl2.getDebugContext();
     ctx2.player.activeBoons.push('ember_cinder_edge', 'volt_overclock');
-    for (let safety = 0; safety < 15; safety++) {
+    for (let safety = 0; safety < 60; safety++) {
       if (ctrl2.getSnapshot().roomCleared) break;
       for (const e of ctx2.enemies) {
         applyDamageToEnemy(ctx2, e, e.hp + e.shield + 999);

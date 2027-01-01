@@ -33,7 +33,7 @@ function move(layer: HTMLElement, dir: NavDir): void {
 }
 
 function preferred(items: HTMLElement[]): number {
-  const i = items.findIndex((n) => n.matches('#btn-continue-run, .btn-hero, .draft-card, .shop-offer-card, #btn-pause-resume, #btn-end-retry'));
+  const i = items.findIndex((n) => n.matches('#btn-continue-run, .btn-hero, .tarot, .shop-offer-card, #btn-pause-resume, #btn-end-retry'));
   return i >= 0 ? i : 0;
 }
 

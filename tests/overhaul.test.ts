@@ -45,10 +45,12 @@ function start(weapon: 'katana' | 'daggers' | 'scythe' = 'katana') {
   return { ctrl, ctx };
 }
 function clearRoom(ctrl: GameController) {
-  for (let i = 0; i < 12 && !ctrl.getUIState().roomCleared && ctrl.getUIState().phase === 'playing'; i++) {
+  for (let i = 0; i < 60 && !ctrl.getUIState().roomCleared && ctrl.getUIState().phase === 'playing'; i++) {
     const ctx = ctrl.getDebugContext();
     for (const e of ctx.enemies.slice()) applyDamageToEnemy(ctx, e, 1e6, { ignoreGuard: true });
     ctx.hitstopTimer = 0;
+    const siege = ctrl.getSnapshot().objective;
+    if (siege.kind === 'survive') siege.timeLeft = 0.001;
     ctrl.tick(1 / 60, idle());
   }
 }

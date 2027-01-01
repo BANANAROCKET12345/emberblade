@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FloorDecal, HazardZone, PALETTE, Pickup, Projectile, SlashArc } from '../types';
+import { FloorDecal, HazardZone, PALETTE, Pickup, Projectile, SlashArc, Vec2 } from '../types';
 import { clamp, wl, wx, wz } from './space';
 
 const tmpColor = new THREE.Color();
@@ -242,6 +242,7 @@ export class CombatEffects {
   private readonly shotFloor: THREE.InstancedMesh;
   private readonly coins: THREE.InstancedMesh;
   private readonly orbs: THREE.InstancedMesh;
+  private readonly blades: THREE.InstancedMesh;
   private readonly decals: THREE.InstancedMesh;
   private readonly decalData: THREE.InstancedBufferAttribute;
   private trailClock = 0;
@@ -334,6 +335,9 @@ export class CombatEffects {
     this.coins.castShadow = true;
     this.orbs = this.instanced(new THREE.OctahedronGeometry(0.17), new THREE.MeshBasicMaterial({ color: '#ffffff' }), MAX_PICKUPS, 0);
 
+    // Slim ice shards that circle the hero
+    this.blades = this.instanced(new THREE.OctahedronGeometry(0.2).scale(1.9, 0.28, 0.62), new THREE.MeshBasicMaterial({ color: '#ffffff' }), 6, 0);
+
     const decalGeo = flatQuad();
     this.decalData = new THREE.InstancedBufferAttribute(new Float32Array(MAX_DECALS * 3), 3);
     decalGeo.setAttribute('iD', this.decalData);
@@ -354,7 +358,7 @@ export class CombatEffects {
           gl_FragColor = vec4(col, clamp(a,0.0,1.0)*vD.y); }`,
     }), MAX_DECALS, 1, 2);
 
-    this.root.add(this.decals, this.hazards.group, this.rings.group, this.shotFloor, this.shotCore, this.shotHalo, this.coins, this.orbs, this.slashes.group, this.dust.mesh, this.sparks.mesh);
+    this.root.add(this.decals, this.hazards.group, this.rings.group, this.shotFloor, this.shotCore, this.shotHalo, this.coins, this.orbs, this.blades, this.slashes.group, this.dust.mesh, this.sparks.mesh);
   }
 
   private haloMaterial(billboard: boolean): THREE.ShaderMaterial {
@@ -426,7 +430,7 @@ export class CombatEffects {
       at.mesh = pool.next().mesh;
       at.mesh.position.set(0, 0.1, 0);
     }
-    for (const m of [this.shotCore, this.shotHalo, this.shotFloor, this.coins, this.orbs, this.decals]) {
+    for (const m of [this.shotCore, this.shotHalo, this.shotFloor, this.coins, this.orbs, this.blades, this.decals]) {
       m.setMatrixAt(0, tmpMat.identity());
       this.commit(m, 1);
     }
@@ -435,11 +439,40 @@ export class CombatEffects {
     this.update(0.001);
   }
 
-  updateSlashes(arcs: SlashArc[]): void {
+  updateBlades(blades: Vec2[], hero: Vec2, dt: number): void {
+    blades.forEach((b, i) => {
+      const a = Math.atan2(b.y - hero.y, b.x - hero.x);
+      tmpPos.set(wx(b.x), 0.72, wz(b.y));
+      tmpQuat.setFromAxisAngle(UP, -a - Math.PI / 2);
+      this.blades.setMatrixAt(i, tmpMat.compose(tmpPos, tmpQuat, tmpScale.setScalar(1.25)));
+      this.blades.setColorAt(i, tmpColor.set(PALETTE.frostBright).multiplyScalar(2.1));
+      if (dt > 0 && Math.random() < dt * 26) this.sparks.burst({ x: tmpPos.x, y: 0.72, z: tmpPos.z, count: 1, color: PALETTE.frost, speed: [0, 0.3], size: [0.07, 0.13], life: [0.18, 0.34], lift: 0.1, gravity: 0, power: 0.9 });
+    });
+    this.commit(this.blades, blades.length);
+  }
+
+  updateSlashes(arcs: SlashArc[], shots: Projectile[]): void {
     this.slashes.begin();
+    // Sword waves are crescents that keep flying
+    for (const p of shots) {
+      if (!p.wave) continue;
+      const { mesh, u } = this.slashes.next();
+      const a = Math.atan2(p.vy, p.vx);
+      const range = 62;
+      const d = wl(range) * 2.08;
+      mesh.position.set(wx(p.x - Math.cos(a) * range * 0.8), 0.6, wz(p.y - Math.sin(a) * range * 0.8));
+      mesh.scale.set(d, 1, d);
+      u.uA.value = a;
+      u.uSpan.value = 1.7;
+      u.uT.value = 0.22 + clamp(p.age / p.maxAge, 0, 1) * 0.5;
+      u.uDir.value = p.id % 2 ? 1 : -1;
+      u.uFull.value = 0;
+      u.uC.value.set(p.color);
+      u.uC2.value.set(PALETTE.ivory);
+    }
     for (const s of arcs) {
       const { mesh, u } = this.slashes.next();
-      const d = wl(s.range) * 2.08;
+      const d = wl(s.range) * (2.08 + (s.tier ?? 0) * 0.13);
       mesh.position.set(wx(s.x), s.isUltimate ? 0.5 : 0.78, wz(s.y));
       mesh.scale.set(d, 1, d);
       u.uA.value = s.angle;
@@ -500,18 +533,19 @@ export class CombatEffects {
       const y = 0.55;
       tmpQuat.setFromAxisAngle(UP, -angle);
       tmpPos.set(wx(p.x), y, wz(p.y));
-      tmpScale.set(r * (enemy ? 1.05 : 2.4), r * (enemy ? 1.05 : 0.6), r * (enemy ? 1.05 : p.piercing ? 2.2 : 0.8)).multiplyScalar(pulse);
+      tmpScale.set(r * (enemy ? 1.05 : 2.4), r * (enemy ? 1.05 : 0.6), r * (enemy ? 1.05 : p.piercing ? 2.2 : 0.8)).multiplyScalar(p.wave ? 0.001 : pulse);
       this.shotCore.setMatrixAt(i, tmpMat.compose(tmpPos, tmpQuat, tmpScale));
       tmpColor.set(p.color);
       if (this.highContrast && enemy) tmpColor.set('#ffffff').multiplyScalar(3);
       else tmpColor.lerp(new THREE.Color('#ffffff'), 0.6).multiplyScalar(1.6);
       this.shotCore.setColorAt(i, tmpColor);
       tmpColor.set(this.highContrast && enemy ? '#ff2a1a' : p.color);
-      tmpScale.setScalar(r * (enemy ? 5.2 : 6.5) * pulse);
+      // A sword wave is wide: its crescent carries the light, so the halo stays small
+      tmpScale.setScalar(r * (p.wave ? 1.3 : enemy ? 5.2 : 6.5) * pulse);
       this.shotHalo.setMatrixAt(i, tmpMat.compose(tmpPos, tmpQuat.identity(), tmpScale));
       this.shotHalo.setColorAt(i, tmpColor.multiplyScalar(1.5));
       tmpPos.y = 0.035;
-      tmpScale.set(r * 7, 1, r * 7);
+      tmpScale.set(r * (p.wave ? 2.6 : 7), 1, r * (p.wave ? 2.6 : 7));
       this.shotFloor.setMatrixAt(i, tmpMat.compose(tmpPos, tmpQuat, tmpScale));
       this.shotFloor.setColorAt(i, tmpColor.multiplyScalar(0.55));
       if (emit) this.sparks.burst({ x: wx(p.x), y, z: wz(p.y), count: p.parried ? 2 : 1, color: p.color, speed: [0.1, 0.6], size: [0.09, 0.17], life: [0.15, 0.32], lift: 0.3, gravity: 0.5, power: 0.8 });
@@ -597,7 +631,7 @@ export class CombatEffects {
     this.slashes.dispose();
     this.hazards.dispose();
     this.rings.dispose();
-    for (const m of [this.shotCore, this.shotHalo, this.shotFloor, this.coins, this.orbs, this.decals]) {
+    for (const m of [this.shotCore, this.shotHalo, this.shotFloor, this.coins, this.orbs, this.blades, this.decals]) {
       m.geometry.dispose();
       (m.material as THREE.Material).dispose();
       m.dispose();

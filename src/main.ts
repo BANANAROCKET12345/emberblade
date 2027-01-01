@@ -1,4 +1,5 @@
 import './style.css';
+import './ui.css';
 
 import { CombatAudioSynth } from './audio/synth';
 import { WEAPON_LIST } from './data/weapons';
@@ -17,6 +18,7 @@ import {
   RenderSnapshot,
   WeaponId,
 } from './types';
+import { icon } from './ui/icons';
 import { UIOverlays } from './ui/overlays';
 
 const PARRY_LOCK_RANGE = 135;
@@ -63,6 +65,14 @@ async function createRenderer(
   return new ArenaRenderer(canvas);
 }
 
+/** Waits briefly for the lettering, so neither the title nor the canvas labels swap typeface in view. */
+async function loadFonts(): Promise<void> {
+  if (!document.fonts?.load) return;
+  const faces = ["900 1em 'Ember Serif'", "1em 'Ember Brush'", "900 1em 'Ember Num'"];
+  const loading = Promise.all(faces.map((face) => document.fonts.load(face, '血月0'))).catch(() => undefined);
+  await Promise.race([loading, new Promise((resolve) => setTimeout(resolve, 2500))]);
+}
+
 /** Every look the touch pad can take during a fight, one row per throwaway copy of it. */
 const TOUCH_LOOKS: Record<string, string>[] = [
   { '.touch-btn': 'pressed', '.touch-joystick-zone': 'active' },
@@ -82,7 +92,7 @@ function touchPadCopies(touch: HTMLElement): HTMLElement[] {
     }
     const label = copy.querySelector('.touch-btn-attack.parry-window .touch-btn-main');
     if (label) label.textContent = '弹反!';
-    copy.querySelectorAll('.touch-btn-ult.ready .touch-btn-sub').forEach((e) => (e.textContent = 'READY'));
+    copy.querySelectorAll('.touch-btn-ult.ready .touch-btn-sub').forEach((e) => (e.textContent = '就绪'));
     touch.after(copy);
     return copy;
   });
@@ -101,11 +111,29 @@ function paintCombatUi(mobile: boolean): () => void {
     .filter((e) => e.hidden);
   const touch = document.getElementById('touch-controls');
   const banner = document.getElementById('hud-banner-text');
-  if (banner) banner.textContent = '第一幕 · 烬铁地窟 — 血月升起，拔刃开战！';
+  if (banner) banner.textContent = '第一幕 · 烬铁地窟';
   hidden.forEach((e) => (e.hidden = false));
   touch?.classList.toggle('enabled-for-play', mobile);
   const copies = touch && mobile ? touchPadCopies(touch) : [];
+  // One card per frame style, so the first draft can deal its hand without a pause
+  const draft = document.getElementById('overlay-draft');
+  const hand = document.getElementById('draft-cards');
+  if (draft && hand) {
+    draft.hidden = false;
+    hand.classList.add('deal');
+    hand.innerHTML = ['common', 'rare', 'epic']
+      .map(
+        (rarity, i) =>
+          `<div class="tarot rarity-${rarity}" style="--card-accent: #ff6b1a; --i: ${i}"><span class="tarot-rarity">稀有</span><span class="tarot-art"><svg class="tarot-sigil" viewBox="0 0 120 120"><circle cx="60" cy="60" r="54"/></svg>${icon('flame')}</span><span class="tarot-copy"><strong class="tarot-name">神佑</strong><span class="tarot-desc">神佑</span></span></div>`,
+      )
+      .join('');
+  }
   return () => {
+    if (draft && hand) {
+      draft.hidden = true;
+      hand.classList.remove('deal');
+      hand.replaceChildren();
+    }
     copies.forEach((e) => e.remove());
     hidden.forEach((e) => (e.hidden = true));
     touch?.classList.remove('enabled-for-play');
@@ -121,6 +149,7 @@ async function bootstrap(): Promise<void> {
   const controller = new GameController();
   const initialSettings = controller.getSettings();
   const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  await loadFonts();
   const hideCombatUi = paintCombatUi(coarsePointer);
   let renderer = await createRenderer(
     canvas,
@@ -272,7 +301,7 @@ async function bootstrap(): Promise<void> {
       if (e.pointerType !== 'mouse') return;
       const target = e.target as HTMLElement | null;
       const interactive = target?.closest<HTMLElement>(
-        '.btn:not(:disabled), .weapon-card, .draft-card, .shop-offer-card:not(:disabled), .door-choice-btn',
+        '.btn:not(:disabled), .weapon-card, .tarot, .shop-offer-card:not(:disabled), .door-choice-btn',
       );
       if (interactive && !interactive.contains(e.relatedTarget as Node | null)) {
         audio.playUiHover();

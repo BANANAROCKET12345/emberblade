@@ -3,6 +3,8 @@ import { AimTarget, GameRenderer } from '../render/gameRenderer';
 import { ARENA_HEIGHT, ARENA_WIDTH, CombatEvent, ElementId, EnemyInstance, GameSettings, PALETTE, QualityPreset, RenderSnapshot, Vec2 } from '../types';
 import { BurstOptions, CombatEffects } from './effects';
 import { Environment } from './environment';
+import { ChestModel } from './chest';
+import { comboTier } from '../engine/combat';
 import { heroJobs, HeroModel } from './hero';
 import { BloodMoon } from './bloodMoon';
 import { createActorMaterial, PartBuilder } from './parts';
@@ -63,6 +65,11 @@ export class Renderer3D implements GameRenderer {
   private readonly envMap: THREE.WebGLRenderTarget;
   private readonly enemies = new Map<number, EnemyModel>();
   private dying: EnemyModel[] = [];
+  private readonly echo = new HeroModel(true);
+  private readonly chest = new ChestModel();
+  /** Force of recent killing blows, by enemy. */
+  private readonly flings = new Map<number, [number, number]>();
+  private tier3 = 0;
 
   private tier: Tier = 'high';
   private env!: Environment;
@@ -145,7 +152,7 @@ export class Renderer3D implements GameRenderer {
     sc.far = 44;
     this.moon.shadow.bias = -0.0006;
     this.moon.shadow.normalBias = 0.03;
-    this.scene.add(this.moon, this.moon.target, this.hemi, this.heroLight, this.burstLight, this.hero.root);
+    this.scene.add(this.moon, this.moon.target, this.hemi, this.heroLight, this.burstLight, this.hero.root, this.echo.root, this.chest.root);
 
     this.tier = this.pickTier();
     this.build();
@@ -314,6 +321,8 @@ export class Renderer3D implements GameRenderer {
     this.enemies.forEach((m) => m.dispose());
     this.enemies.clear();
     this.hero.dispose();
+    this.echo.dispose();
+    this.chest.dispose();
     this.env.dispose();
     this.fx.dispose();
     this.post.dispose();
@@ -379,7 +388,7 @@ export class Renderer3D implements GameRenderer {
       case 'crit': {
         const crit = ev.type === 'crit';
         const color = ev.element ? ELEMENT_COLORS[ev.element] : crit ? PALETTE.gold : PALETTE.emberHot;
-        this.sparks(ev.x, ev.y, crit ? 24 : 9, color, crit ? [5, 13] : [4, 9], { angle: ev.angle, spread: crit ? 1.1 : 0.7 });
+        this.sparks(ev.x, ev.y, (crit ? 24 : 9) + this.tier3 * 5, color, crit ? [5, 13] : [4, 9], { angle: ev.angle, spread: crit ? 1.1 : 0.7 });
         this.debris(ev.x, ev.y, crit ? 9 : 5, '#5a0610', [2, 5], { angle: ev.angle, spread: 0.8, size: [0.06, 0.13], lift: 2.5, y: 0.8 });
         this.shake(crit ? 0.28 : 0.09);
         this.overlay.confirm(crit ? PALETTE.gold : PALETTE.crimsonBright);
@@ -491,7 +500,34 @@ export class Renderer3D implements GameRenderer {
         this.debris(ev.x, ev.y, 18, '#bfeaff', [3, 8]);
         this.text(ev.x, ev.y, '碎裂', PALETTE.frostBright, 21, true, 0.8);
         break;
+      case 'wall_slam':
+        this.shake(0.3);
+        this.debris(ev.x + Math.cos(ev.angle) * 16, ev.y + Math.sin(ev.angle) * 16, 16, '#6b5a4e', [2, 6], { angle: ev.angle + Math.PI, spread: 1.1, lift: 4 });
+        this.smoke(ev.x, ev.y, 5, [0.8, 2.4]);
+        this.fx.addRing(ev.x, ev.y, 46, PALETTE.ivory, 0.24);
+        this.text(ev.x, ev.y - 26, '撞墙', PALETTE.ivory, 19, true, 0.7);
+        break;
+      case 'bullet_cut':
+        this.sparks(ev.x, ev.y, 10, PALETTE.frostBright, [2, 7]);
+        break;
+      case 'chest_open':
+        this.shake(0.6);
+        this.flash(PALETTE.emerald, 0.35);
+        this.edge(PALETTE.emerald, 0.6);
+        this.glow(ev.x, ev.y, PALETTE.emerald, 90);
+        this.fx.addRing(ev.x, ev.y, 230, PALETTE.emerald, 0.7, 1.7);
+        this.sparks(ev.x, ev.y, 60, PALETTE.emerald, [2, 9], { lift: 9, life: [0.4, 1.1] });
+        break;
+      case 'objective':
+        this.glow(ev.x, ev.y, ev.won ? PALETTE.gold : PALETTE.crimson, 60);
+        if (ev.won) {
+          this.edge(PALETTE.gold, 0.5);
+          this.fx.addRing(ev.x, ev.y, 170, PALETTE.gold, 0.6, 1.6);
+          this.sparks(ev.x, ev.y, 46, PALETTE.gold, [3, 10], { lift: 7, life: [0.4, 1] });
+        }
+        break;
       case 'enemy_die':
+        this.flings.set(ev.uid, [ev.vx, ev.vy]);
         this.shake(ev.isBoss ? 0.8 : 0.16);
         this.glow(ev.x, ev.y, ev.color, ev.isBoss ? 100 : 22);
         this.fx.addRing(ev.x, ev.y, ev.isBoss ? 220 : 50, ev.color, ev.isBoss ? 0.7 : 0.28, 1.2);
@@ -520,7 +556,6 @@ export class Renderer3D implements GameRenderer {
         break;
       case 'room_clear':
         this.edge(PALETTE.gold, 0.3);
-        this.text(480, 230, '试炼清空 · 传送门开启', PALETTE.gold, 26, true, 1.6, 1);
         break;
       case 'door_enter':
         this.fade = 1;
@@ -633,7 +668,9 @@ export class Renderer3D implements GameRenderer {
     this.fx.updateHazards(s.hazards, this.time);
     this.fx.updateProjectiles(s.projectiles, this.time, fxDt);
     this.fx.updatePickups(s.pickups, this.time);
-    this.fx.updateSlashes(s.slashArcs);
+    this.fx.updateSlashes(s.slashArcs, s.projectiles);
+    this.fx.updateBlades(s.orbitBlades, s.player, fxDt);
+    this.tier3 = comboTier(s.style.comboCount);
     this.fx.update(fxDt);
     this.updateCamera(s, dt);
     this.titleStage(s, dt);
@@ -706,13 +743,33 @@ export class Renderer3D implements GameRenderer {
     for (const [uid, m] of this.enemies) {
       if (seen.has(uid)) continue;
       this.enemies.delete(uid);
+      const f = this.flings.get(uid);
+      if (f) m.launch(f[0], f[1]);
       this.dying.push(m);
     }
+    this.flings.clear();
+    this.chest.update(s.chest, this.time, dt);
+    if (s.chest && s.chest.state !== 'done' && Math.random() < dt * 9) this.sparks(s.chest.x + (Math.random() - 0.5) * 50, s.chest.y, 1, PALETTE.emerald, [0.1, 0.5], { lift: 1.8, gravity: -0.8, life: [0.5, 1] });
+    this.syncEcho(s, dt);
     this.dying = this.dying.filter((m) => {
       m.updateDeath(dt);
       if (m.dead) m.dispose();
       return !m.dead;
     });
+  }
+
+  /** The dash echo copies the hero's pose and swings whenever it strikes. */
+  private syncEcho(s: RenderSnapshot, dt: number): void {
+    const ph = s.phantom;
+    this.echo.root.visible = Boolean(ph);
+    if (!ph) return;
+    const p = s.player;
+    this.echo.update({
+      ...p, x: ph.x, y: ph.y, vx: 0, vy: 0, aimAngle: ph.angle, dashTimer: 0, burrowState: 'none', alive: true,
+      attackState: ph.swing > 0 ? 'active' : 'idle', attackTimer: 0.24 - ph.swing, attackDuration: 0.24, comboIndex: 0,
+    }, this.time, dt, false);
+    this.echo.root.scale.setScalar(1.14 * clamp(ph.timeLeft * 5, 0, 1));
+    if (Math.random() < dt * 20) this.sparks(ph.x, ph.y, 1, PALETTE.volt, [0.2, 1.2], { lift: 1.5, spread: Math.PI });
   }
 
   private spawnFx(e: EnemyInstance): void {

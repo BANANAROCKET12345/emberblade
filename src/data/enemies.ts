@@ -220,7 +220,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     nameEn: 'IRON REAPER',
     title: '第一幕守门魔像 · 烬铁熔炉之主',
     description: '挥舞炽热大砍刀的钢铁巨兽。二阶段进入沸腾熔火狂怒，劈斩附带扇形弹幕与裂地冲击波！',
-    hp: 720,
+    hp: 4400,
     speed: 128,
     radius: 36,
     damage: 18,
@@ -255,7 +255,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     nameEn: 'STORM TWINS',
     title: '第二幕双子首领 · 苍雷与凛霜',
     description: '同步协战的双生构装体：雷傀轰击交叉电球，霜傀突进冻结。击破其一后另一具将进入超频暴走！',
-    hp: 500, // Each twin has 500 HP (1000 combined!)
+    hp: 2700, // Each twin
     speed: 146,
     radius: 28,
     damage: 16,
@@ -291,7 +291,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     nameEn: 'CRIMSON SOVEREIGN',
     title: '终幕君主 · 猩红蚀月之影',
     description: '血月圣殿的古老君王，手持双红刃与蚀月法阵。二阶段召唤血月天蚀，弹幕如雨——唯有用弹反、极闪与潜地才能斩断永恒黑夜！',
-    hp: 1180,
+    hp: 6200,
     speed: 152,
     radius: 34,
     damage: 20,
@@ -503,8 +503,9 @@ export interface EndlessScaleFactors {
 }
 
 export function getEndlessScaling(act: 1 | 2 | 3, endlessLoop: number): EndlessScaleFactors {
-  const actHpBase = act === 1 ? 1.0 : act === 2 ? 1.24 : 1.5;
-  const actDmgBase = act === 1 ? 1.0 : act === 2 ? 1.12 : 1.24;
+  // Boons stack up fast, so later acts must grow faster than the first few pickups
+  const actHpBase = act === 1 ? 1.25 : act === 2 ? 1.95 : 2.9;
+  const actDmgBase = act === 1 ? 1.0 : act === 2 ? 1.35 : 1.65;
 
   if (endlessLoop <= 0) {
     return {
