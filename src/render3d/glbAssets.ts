@@ -420,8 +420,17 @@ function surfaceBounds(root: THREE.Object3D): THREE.Box3 {
 
 // ---------------------------------------------------------------- Material
 
+/** Splits a body along a plane in world space; each half is drawn by its own copy of the mesh. */
+export interface CutUniforms {
+  /** Normal and distance of the plane. */
+  uPlane: { value: THREE.Vector4 };
+  /** 0 = whole, 1 = the part above the plane, -1 = the part below. */
+  uHalf: { value: number };
+  uShift: { value: THREE.Vector3 };
+}
+
 /** Adds the game's hit flash, frost, charge glow, dissolve and rim light to a loaded material. */
-function actorise(source: THREE.Material, uniforms: ActorUniforms, size: number, entry: ModelEntry): THREE.MeshStandardMaterial {
+function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms, size: number, entry: ModelEntry): THREE.MeshStandardMaterial {
   const std = source as THREE.MeshStandardMaterial;
   const m = std.isMeshStandardMaterial ? std.clone() : new THREE.MeshStandardMaterial({ map: (source as THREE.MeshBasicMaterial).map ?? null });
   if (entry.tint) m.color.multiply(new THREE.Color(entry.tint));
@@ -432,14 +441,22 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms, size: number,
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms, { uTime: actorClock, uSize });
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vObj; uniform float uSize;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vObj; varying float vCut; uniform float uSize, uHalf; uniform vec4 uPlane; uniform vec3 uShift;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vCut = 1.0;
+        if (uHalf != 0.0) {
+          vCut = (dot((modelMatrix*vec4(transformed,1.0)).xyz, uPlane.xyz) - uPlane.w)*uHalf;
+          mvPosition.xyz += (viewMatrix*vec4(uShift,0.0)).xyz;
+          gl_Position = projectionMatrix*mvPosition;
+        }`)
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position*uSize;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vObj; uniform float uTime, uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim;
+        varying vec3 vObj; varying float vCut; uniform float uTime, uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim, uEdge;
         ${NOISE_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         float wear = en(vObj*9.0);
+        if (vCut < 0.0) discard;
         if (uDissolve > 0.0) { if (en(vObj*7.0) < uDissolve) discard; }
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.45,0.8,0.95), uFrost*(0.45+0.4*wear));`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor - uFrost*0.4, 0.08, 1.0);')
@@ -447,7 +464,8 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms, size: number,
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         float flow = en(vObj*vec3(5.0,8.0,6.0) - vec3(uTime*2.2, uTime*0.7, uTime*0.4));
         totalEmissiveRadiance *= uGlow*(0.6 + flow*flow*1.8);
-        if (uDissolve > 0.0) totalEmissiveRadiance += vec3(4.0,1.1,0.25)*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`)
+        if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(0.0, 0.07, vCut))*step(vCut, 0.5);
+        if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`)
       .replace('#include <opaque_fragment>', `float facing = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
         outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*pow(1.0 - facing, 3.0)*(0.5 + metalnessFactor*0.7);
         outgoingLight = mix(outgoingLight, uFlashColor*0.95, uFlash);
@@ -641,6 +659,8 @@ export class GlbActor {
   private readonly mixer: THREE.AnimationMixer;
   private readonly layers = { upper: new Map<ActorClip, Layer>(), lower: new Map<ActorClip, Layer>() };
   private readonly materials: THREE.Material[] = [];
+  private readonly sources = new Map<THREE.Material, THREE.Material>();
+  private readonly half: CutUniforms = { uPlane: { value: new THREE.Vector4(0, 1, 0, 0) }, uHalf: { value: 0 }, uShift: { value: new THREE.Vector3() } };
   private readonly model: THREE.Object3D;
   private readonly rest: Map<BoneRole, Rest>;
   private readonly joints: THREE.Object3D[] = [];
@@ -667,8 +687,9 @@ export class GlbActor {
       const swap = (m: THREE.Material) => {
         let own = made.get(m);
         if (!own) {
-          own = actorise(m, uniforms, asset.vertexSize, asset.entry);
+          own = actorise(m, { ...uniforms, ...this.half }, asset.vertexSize, asset.entry);
           made.set(m, own);
+          this.sources.set(own, m);
           this.materials.push(own);
         }
         return own;
@@ -906,6 +927,37 @@ export class GlbActor {
     }
     out.setFromMatrixPosition(m);
     return true;
+  }
+
+  /** Cuts the body in two. The returned vector moves the upper half away from the lower one. */
+  sever(normal: THREE.Vector3, through: THREE.Vector3): THREE.Vector3 {
+    this.half.uPlane.value.set(normal.x, normal.y, normal.z, normal.dot(through));
+    const lower: ActorUniforms & CutUniforms = { ...this.uniforms, ...this.half, uHalf: { value: -1 }, uShift: { value: new THREE.Vector3() } };
+    const meshes: THREE.Mesh[] = [];
+    this.model.traverse((o) => (o as THREE.Mesh).isMesh && this.covers(o as THREE.Mesh) && meshes.push(o as THREE.Mesh));
+    const made = new Map<THREE.Material, THREE.Material>();
+    const swap = (own: THREE.Material) => {
+      let m = made.get(own);
+      if (!m) {
+        m = actorise(this.sources.get(own)!, lower, this.asset.vertexSize, this.asset.entry);
+        made.set(own, m);
+        this.materials.push(m);
+      }
+      return m;
+    };
+    for (const mesh of meshes) {
+      const twin = mesh.clone(false);
+      twin.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material);
+      twin.castShadow = false;
+      mesh.parent!.add(twin);
+    }
+    this.half.uHalf.value = 1;
+    return this.half.uShift.value;
+  }
+
+  /** Weapons hung on a hand are not part of the loaded body. */
+  private covers(mesh: THREE.Mesh): boolean {
+    return (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).every((m) => this.sources.has(m));
   }
 
   dispose(): void {

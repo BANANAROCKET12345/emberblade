@@ -55,14 +55,14 @@ function heroWeapon(b: PartBuilder, id: WeaponId, side = 1): void {
 
 const weaponCache = new Map<string, THREE.BufferGeometry>();
 
-/** The weapon alone, with its grip at the origin and the blade along +X. */
-function weaponGeometry(id: WeaponId, side: 1 | -1): THREE.BufferGeometry {
+/** The weapon alone, with its grip at the origin, the blade along +X and the edge away from the wrist. */
+export function weaponGeometry(id: WeaponId, side: 1 | -1): THREE.BufferGeometry {
   const key = `${id}${side}`;
   let geo = weaponCache.get(key);
   if (!geo) {
     const b = new PartBuilder();
     heroWeapon(b, id, side);
-    geo = b.build().translate(id === 'daggers' ? -0.42 : -0.47, 0.32, 0);
+    geo = b.build().translate(id === 'daggers' ? -0.42 : -0.47, 0.32, 0).rotateX(Math.PI);
     weaponCache.set(key, geo);
   }
   return geo;
@@ -425,7 +425,7 @@ interface Portrait { clip: string; at: number; /** Rolls the weapon in the fist 
 export const PORTRAITS: Record<WeaponId, Portrait> = {
   katana: { clip: 'Idle_Shield', at: 0.2 },
   daggers: { clip: 'Attack_C', at: 0.3 },
-  scythe: { clip: 'Attack_Heavy', at: 0.2, roll: 1.35 },
+  scythe: { clip: 'Attack_Heavy', at: 0.2, roll: -1.79 },
 };
 
 export class HeroModel {

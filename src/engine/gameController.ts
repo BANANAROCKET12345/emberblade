@@ -17,12 +17,15 @@ import {
 } from '../data/boons';
 import {
   getBossDef,
+  EndlessScaleFactors,
   getBossForAct,
   getEndlessScaling,
   getEnemyDef,
 } from '../data/enemies';
-import { BOUNTY_SECONDS, OBJECTIVE_META, planRoom, RoomPlan, SURVIVE_KILL_BONUS, SURVIVE_SECONDS } from '../data/rooms';
+import { BOSS_ROOM, BOUNTY_SECONDS, CHAMPIONS, OBJECTIVE_META, planRoom, RITUAL_PILLARS, RoomPlan, ROOMS_PER_ACT, SURVIVE_KILL_BONUS, SURVIVE_SECONDS } from '../data/rooms';
 import {
+  applyMoonTier,
+  bossHpFactor,
   computeAshReward,
   getUpgradeDef,
   godModeReduction,
@@ -66,7 +69,7 @@ import {
   UIState,
   WeaponId,
 } from '../types';
-import { createBossInstances, createEnemyInstance, updateEnemiesAI } from './ai';
+import { createBossInstances, createEnemyInstance, spawnEnemyProjectile, updateEnemiesAI } from './ai';
 import {
   buildLiveBuildStats,
   ComputedPlayerStats,
@@ -149,6 +152,9 @@ export class GameController {
   private objective: RoomObjectiveState = { kind: 'purge', status: 'active', timeLeft: 0, duration: 0 };
   private chest: CursedChest | null = null;
   private reinforceClock = 0;
+  private moonTier = 0;
+  private championClock = 0;
+  private championCalls = 0;
   private pendingChest: CursedChest['state'] | undefined;
   /** A boon owed by the cursed chest; picking it returns to the room instead of moving on. */
   private bonusDraft = false;
@@ -345,8 +351,32 @@ export class GameController {
     return context;
   }
 
+  private scaling(): EndlessScaleFactors {
+    return applyMoonTier(getEndlessScaling(this.act, this.endlessLoop, this.roomInAct), this.moonTier);
+  }
+
+  /** Picks the moon tier of the next run. */
+  public setMoonTier(tier: number): UIState {
+    const moonTier = Math.max(0, Math.min(this.meta.moonTierMax, Math.floor(tier)));
+    if (moonTier !== this.meta.moonTier) {
+      this.meta = { ...this.meta, moonTier };
+      saveMeta(this.meta);
+      this.uiDirty = true;
+    }
+    return this.getUIState();
+  }
+
   private handleEnemyDiedHook(enemy: EnemyInstance): void {
     const o = this.objective;
+    if (o.kind === 'ritual' && enemy.bounty) {
+      o.left = Math.max(0, (o.left ?? 1) - 1);
+      if (o.left > 0) this.setBanner(`祭坛碎裂 · 还剩 ${o.left} 座`, PALETTE.gold, 1.6);
+    }
+    if (o.kind === 'champion' && enemy.uid === o.targetUid) {
+      this.earnGold(26 + this.act * 8);
+      addUltCharge(this.ctx, 30);
+      this.reportObjective('先锋倒下！', true, enemy.x, enemy.y);
+    }
     if (o.kind === 'survive' && o.status === 'active') o.timeLeft = Math.max(0.01, o.timeLeft - SURVIVE_KILL_BONUS);
     if (o.kind === 'bounty' && enemy.uid === o.targetUid) {
       if (o.status === 'active') {
@@ -364,7 +394,7 @@ export class GameController {
     // Pyro Splitter splits once into smaller fiery slimes (split children never re-split)
     if (!enemy.isBoss && enemy.defId === 'splitter' && !isSplitChild) {
       const def = getEnemyDef('splitter');
-      const scaling = getEndlessScaling(this.act, this.endlessLoop);
+      const scaling = this.scaling();
       const count = def.splitCount ?? 2;
       const miniScale = Math.min(0.72, def.miniScale ?? 0.65);
 
@@ -429,6 +459,7 @@ export class GameController {
     this.runId = createRunId();
     this.layoutSeed = 1 + Math.floor(Math.random() * 0x7ffffffe);
     this.revivesLeft = upgradeValue(this.meta.upgrades, 'undying');
+    this.moonTier = this.meta.moonTier;
     this.lastAshEarned = 0;
 
     const arena = getArenaLayout(1, 1, this.layoutSeed);
@@ -462,6 +493,7 @@ export class GameController {
     this.runId = saved.runId ?? createRunId();
     this.layoutSeed = saved.layoutSeed ?? 0;
     this.revivesLeft = saved.revivesLeft ?? 0;
+    this.moonTier = saved.moonTier ?? 0;
     this.lastAshEarned = 0;
 
     const arena = getArenaLayout(this.act, this.roomInAct, this.layoutSeed);
@@ -691,7 +723,7 @@ export class GameController {
     this.ctx.timeScale = 1.0;
     this.clearBufferedHitstopInput();
     this.plan = planRoom(act, roomInAct, this.layoutSeed, this.endlessLoop);
-    const kind = roomInAct >= 4 ? 'purge' : this.plan.objective;
+    const kind = roomInAct >= BOSS_ROOM ? 'purge' : this.plan.objective;
     const duration = kind === 'survive' ? SURVIVE_SECONDS : kind === 'bounty' ? BOUNTY_SECONDS : 0;
     this.objective = { kind, status: 'active', timeLeft: duration, duration };
     this.reinforceClock = 0;
@@ -731,19 +763,19 @@ export class GameController {
     this.roomCheckpoint = this.captureRunState();
 
     if (alreadyCleared) {
-      this.totalWaves = roomInAct >= 4 ? 1 : this.plan.waves.length;
+      this.totalWaves = roomInAct >= BOSS_ROOM ? 1 : this.plan.waves.length;
       this.waveIndex = this.totalWaves - 1;
-    } else if (roomInAct >= 4) {
+    } else if (roomInAct >= BOSS_ROOM) {
       // Spawn Act Boss immediately!
       this.totalWaves = 1;
       const bossDef = getBossForAct(act);
-      const scaling = getEndlessScaling(act, this.endlessLoop);
+      const scaling = this.scaling();
       const bosses = createBossInstances(
         () => this.ctx.nextEntityId++,
         bossDef.id,
         arena.bossSpawn,
         scaling,
-        this.ctx.stats.enemyHpMult,
+        this.ctx.stats.enemyHpMult * bossHpFactor(this.moonTier),
       );
       this.ctx.enemies.push(...bosses);
       this.discoverCodex({ bosses: [bossDef.id] });
@@ -752,6 +784,8 @@ export class GameController {
       this.totalWaves = this.plan.waves.length;
       this.spawnWave(0);
       if (kind === 'bounty') this.markBounty();
+      if (kind === 'champion') this.crownChampion();
+      if (kind === 'ritual') this.raisePillars();
       if (kind !== 'purge') {
         const meta = OBJECTIVE_META[kind];
         this.setBanner(`${meta.name} · ${meta.brief}`, kind === 'cursed' ? PALETTE.emerald : PALETTE.gold, 3.2);
@@ -770,7 +804,7 @@ export class GameController {
   }
 
   private spawnEntries(wave: WaveSpawnEntry[]): void {
-    const scaling = getEndlessScaling(this.act, this.endlessLoop);
+    const scaling = this.scaling();
     const spawns = shuffle(this.ctx.arena.enemySpawns);
     let spawnCursor = 0;
     const discovered: string[] = [];
@@ -831,8 +865,88 @@ export class GameController {
     this.objective.targetUid = target.uid;
   }
 
+  private crownChampion(): void {
+    const { defId, hp } = CHAMPIONS[this.act];
+    const c = this.ctx.enemies.find((e) => e.defId === defId);
+    if (!c) return;
+    c.bounty = true;
+    c.elite = true;
+    c.accent = PALETTE.gold;
+    c.name = `先锋·${getEnemyDef(defId).name}`;
+    c.scale *= 1.45;
+    c.radius = Math.round(c.radius * 1.35);
+    c.maxHp = c.hp = Math.round(hp * this.scaling().hpMult * this.ctx.stats.enemyHpMult);
+    c.shield = 0;
+    const at = resolveArenaPosition(480, 190, c.radius, this.ctx.arena);
+    c.x = at.x;
+    c.y = at.y;
+    this.objective.targetUid = c.uid;
+    this.championClock = 3.2;
+    this.championCalls = 0;
+  }
+
+  private raisePillars(): void {
+    const spots = [...this.ctx.arena.enemySpawns].sort((a, b) => a.x - b.x);
+    // Left, right and the middle one furthest from the hero
+    const middle = spots.slice(1, -1).sort((a, b) => a.y - b.y)[0];
+    const scaling = this.scaling();
+    for (const at of [spots[0], middle, spots[spots.length - 1]].slice(0, RITUAL_PILLARS)) {
+      const pos = resolveArenaPosition(at.x, at.y, 24, this.ctx.arena);
+      const e = createEnemyInstance(this.ctx.nextEntityId++, 'obelisk', pos.x, pos.y, scaling, this.ctx.stats.enemyHpMult, this.ctx.stats.enemyScaleMult);
+      e.bounty = true;
+      e.name = '祭坛';
+      e.hp = e.maxHp = Math.round(e.maxHp * 2.6);
+      this.ctx.enemies.push(e);
+    }
+    this.objective.left = RITUAL_PILLARS;
+    this.discoverCodex({ enemies: ['obelisk'] });
+  }
+
+  /** Burns away whoever is left, without a payout. */
+  private banishRest(): void {
+    for (const e of this.ctx.enemies) {
+      e.alive = false;
+      this.ctx.events.push({ type: 'enemy_die', x: e.x, y: e.y, defId: e.defId, isBoss: false, color: e.accent, uid: e.uid, vx: 0, vy: 0 });
+    }
+    this.ctx.enemies = [];
+  }
+
+  /** Keeps a crowd of `cap` around, one newcomer at a time. */
+  private reinforce(dt: number, cap: number, every: number): void {
+    const crowd = this.ctx.enemies.filter((e) => !e.bounty);
+    this.reinforceClock -= dt;
+    if (crowd.length >= cap || (this.reinforceClock > 0 && crowd.length >= 2)) return;
+    this.reinforceClock = every;
+    const defId = this.plan.pool[Math.floor(Math.random() * this.plan.pool.length)];
+    const heavy = crowd.filter((e) => getEnemyDef(e.defId as EnemyArchetypeId).hp > 100).length;
+    const light = this.plan.pool.filter((id) => getEnemyDef(id).hp <= 100);
+    this.spawnEntries([{ defId: heavy >= 2 ? light[Math.floor(Math.random() * light.length)] : defId, count: 1 }]);
+  }
+
+  /** The champion bursts into a ring of bullets every few seconds and calls for help twice. */
+  private tickChampion(dt: number): void {
+    const c = this.ctx.enemies.find((e) => e.uid === this.objective.targetUid);
+    if (!c) return;
+    const ratio = c.hp / c.maxHp;
+    if (ratio < [0.66, 0.33][this.championCalls]) {
+      this.championCalls += 1;
+      const light = this.plan.pool.filter((id) => getEnemyDef(id).hp <= 100);
+      this.spawnEntries([{ defId: light[Math.floor(Math.random() * light.length)], count: 2 + (this.act > 1 ? 1 : 0) }]);
+      this.setBanner('先锋召来援军！', PALETTE.crimson, 1.8);
+    }
+    if (c.frozenTimer > 0 || c.state === 'stunned') return;
+    this.championClock -= dt;
+    if (this.championClock > 0) return;
+    this.championClock = ratio < 0.5 ? 3.4 : 4.6;
+    const count = 8 + this.act * 2;
+    const turn = Math.random() * Math.PI;
+    const damage = getEnemyDef(c.defId as EnemyArchetypeId).damage * this.scaling().damageMult * 0.7;
+    for (let i = 0; i < count; i++) spawnEnemyProjectile(this.ctx, c.x, c.y, turn + (Math.PI * 2 * i) / count, 215, damage, PALETTE.crimsonBright, 9);
+    this.ctx.events.push({ type: 'explosion', x: c.x, y: c.y, radius: 70, damage: 0, color: PALETTE.crimsonBright });
+  }
+
   private placeChest(state: CursedChest['state']): void {
-    if (this.objective.kind !== 'cursed') return;
+    if (this.objective.kind !== 'cursed' && this.objective.kind !== 'champion') return;
     const at = resolveArenaPosition(480, 330, 62, this.ctx.arena);
     this.chest = { x: at.x, y: at.y, state };
   }
@@ -858,26 +972,19 @@ export class GameController {
       o.timeLeft = Math.max(0, o.timeLeft - dt);
       if (o.timeLeft === 0) {
         // Moonset: whatever is left burns away without paying out
-        for (const e of this.ctx.enemies) {
-          e.alive = false;
-          this.ctx.events.push({ type: 'enemy_die', x: e.x, y: e.y, defId: e.defId, isBoss: false, color: e.accent, uid: e.uid, vx: 0, vy: 0 });
-        }
-        this.ctx.enemies = [];
+        this.banishRest();
         this.reportObjective('月落 · 你撑过了围城！', true, this.ctx.player.x, this.ctx.player.y);
         this.earnGold(18 + this.act * 6);
         return;
       }
-      const cap = 4 + this.act + (this.roomInAct > 1 ? 1 : 0);
-      this.reinforceClock -= dt;
-      if (o.timeLeft > 3 && this.ctx.enemies.length < cap && (this.reinforceClock <= 0 || this.ctx.enemies.length < 2)) {
-        this.reinforceClock = 2.3;
-        const defId = this.plan.pool[Math.floor(Math.random() * this.plan.pool.length)];
-        const heavy = this.ctx.enemies.filter((e) => e.maxHp > 105).length;
-        const light = this.plan.pool.filter((id) => getEnemyDef(id).hp <= 100);
-        const pick = heavy >= 2 ? light[Math.floor(Math.random() * light.length)] : defId;
-        this.spawnEntries([{ defId: pick, count: 1 }]);
-      }
-    }
+      if (o.timeLeft > 3) this.reinforce(dt, 4 + this.act + (this.roomInAct > 1 ? 1 : 0), 2.3);
+    } else if (o.kind === 'ritual') {
+      if (o.left === 0) {
+        this.banishRest();
+        this.reportObjective('大阵已破！', true, this.ctx.player.x, this.ctx.player.y);
+        this.earnGold(18 + this.act * 6);
+      } else this.reinforce(dt, 3 + this.act, 2.6);
+    } else if (o.kind === 'champion') this.tickChampion(dt);
   }
 
   private earnGold(amount: number): void {
@@ -922,7 +1029,7 @@ export class GameController {
   private openBonusDraft(): void {
     this.draftRerollCount = 0;
     this.openElementalDraft(shuffle<ElementId>(['ember', 'volt', 'frost', 'blood'])[0]);
-    if (this.draftState) this.draftState.subtitle = '诅咒宝箱的馈赠 · 选完仍可踏入传送门';
+    if (this.draftState) this.draftState.subtitle = `${this.objective.kind === 'champion' ? '先锋的遗物' : '诅咒宝箱的馈赠'} · 选完仍可踏入传送门`;
     this.bonusDraft = true;
     this.uiDirty = true;
   }
@@ -984,15 +1091,15 @@ export class GameController {
 
     if (fixed) {
       const doors = [makeDoor('left', fixed[0]), makeDoor('right', fixed[1])];
-      if (this.roomInAct === 3) doors[1].sublabel = `${doors[1].sublabel} → 迎战首领`;
+      if (this.roomInAct === ROOMS_PER_ACT) doors[1].sublabel = `${doors[1].sublabel} → 迎战首领`;
       return doors;
     }
 
     const elements: DoorRewardType[] = ['ember', 'volt', 'frost', 'blood'];
     const hpRatio = this.ctx.player.hp / this.ctx.player.maxHp;
 
-    // Right before Boss (Room 3 clear): Left = Boss Gate (direct +25% heal), Right = Forge/Shop before Boss!
-    if (this.roomInAct === 3) {
+    // Right before the boss: Left = Boss Gate (direct +25% heal), Right = Forge/Shop before Boss!
+    if (this.roomInAct === ROOMS_PER_ACT) {
       const rightType: DoorRewardType =
         this.ctx.player.gold >= 50 ? 'shop' : hpRatio < 0.55 ? 'heal' : 'forge';
       const rightDoor = makeDoor('right', rightType);
@@ -1001,21 +1108,21 @@ export class GameController {
     }
 
     // After Act 1 or Act 2 Boss clear: high-impact rewards!
-    if (this.roomInAct === 4) {
+    if (this.roomInAct === BOSS_ROOM) {
       const leftType = shuffle(elements)[0];
       const rightType: DoorRewardType = Math.random() < 0.5 ? 'forge' : 'chaos';
       return [makeDoor('left', leftType), makeDoor('right', rightType)];
     }
 
-    // Room 2 clear: reliably offer Black-Market Shop or Heal alongside an Elemental/Chaos/Forge door
-    if (this.roomInAct === 2) {
+    // Every second room: reliably offer Black-Market Shop or Heal alongside an Elemental/Chaos/Forge door
+    if (this.roomInAct % 2 === 0) {
       const leftPool: DoorRewardType[] = [...elements, 'chaos', 'forge'];
       const leftType = shuffle(leftPool)[0];
       const rightType: DoorRewardType = hpRatio < 0.5 && this.ctx.player.gold < 45 ? 'heal' : 'shop';
       return [makeDoor('left', leftType), makeDoor('right', rightType)];
     }
 
-    // Room 1 clear: two distinct build-defining rewards (e.g. Elemental vs Elemental/Chaos/Forge)
+    // Otherwise: two distinct build-defining rewards (e.g. Elemental vs Elemental/Chaos/Forge)
     const pool: DoorRewardType[] = [...elements, 'chaos', 'forge'];
     const picked = shuffle(pool);
     return [makeDoor('left', picked[0]), makeDoor('right', picked[1])];
@@ -1023,9 +1130,10 @@ export class GameController {
 
   private onRoomCleared(): void {
     this.roomCleared = true;
-    if (this.settings.hitstop) this.ctx.killSlowTimer = this.roomInAct >= 4 ? 0.95 : 0.5;
+    if (this.settings.hitstop) this.ctx.killSlowTimer = this.roomInAct >= BOSS_ROOM ? 0.95 : 0.5;
     if (this.objective.kind === 'purge' || this.objective.kind === 'cursed') this.objective.status = 'won';
-    this.placeChest('ready');
+    const spoils = this.objective.kind === 'champion';
+    this.placeChest(spoils ? 'won' : 'ready');
     this.ctx.telemetry.roomsCleared += 1;
     this.ctx.hazards = [];
     this.ctx.projectiles = [];
@@ -1042,7 +1150,7 @@ export class GameController {
     });
 
     // Act 3 Final Boss defeated -> Victory!
-    if (this.act === 3 && this.roomInAct >= 4 && !this.endless) {
+    if (this.act === 3 && this.roomInAct >= BOSS_ROOM && !this.endless) {
       this.handleRunVictory();
       return;
     }
@@ -1050,6 +1158,10 @@ export class GameController {
     this.ctx.doors = this.buildPortalDoors();
     this.ctx.doorsOpen = true;
     this.persistRunState();
+    if (spoils) {
+      this.openBonusDraft();
+      return;
+    }
     this.setBanner(
       this.chest ? '肃清！斩开诅咒宝箱，或踏入传送门' : '房间肃清 · 选择前路',
       PALETTE.gold,
@@ -1087,6 +1199,10 @@ export class GameController {
 
   private handleRunVictory(): void {
     this.phase = 'victory';
+    // The clock stops with the run, so the last boss would hang in its final hitstop instead of bursting
+    this.ctx.hitstopTimer = 0;
+    this.ctx.killSlowTimer = 0;
+    this.ctx.timeScale = 0.65;
     this.ctx.doorsOpen = false;
     this.ctx.doors = [];
     this.finishRun(true);
@@ -1132,7 +1248,9 @@ export class GameController {
         this.ctx.telemetry.roomsCleared,
         this.ctx.telemetry.kills,
         victory || this.endlessLoop > 0,
+        this.moonTier,
       ),
+      moonTier: this.moonTier,
     };
   }
 
@@ -1147,7 +1265,7 @@ export class GameController {
     let nextRoom = this.roomInAct + 1;
     let enteredNewAct = false;
 
-    if (nextRoom > 4) {
+    if (nextRoom > BOSS_ROOM) {
       nextRoom = 1;
       enteredNewAct = true;
       if (this.act < 3) {
@@ -1681,7 +1799,7 @@ export class GameController {
     const p = this.ctx.player;
     const [left, right] = this.ctx.doors;
     return {
-      version: 1,
+      version: 2,
       savedAt: Date.now(),
       weaponId: p.weaponId,
       act: this.act,
@@ -1787,7 +1905,7 @@ export class GameController {
     updatePlayerCombat(this.ctx, simDt, rawDt, effectiveInput);
 
     // 2. Enemy & Boss AI
-    const scaling = getEndlessScaling(this.act, this.endlessLoop);
+    const scaling = this.scaling();
     updateEnemiesAI(this.ctx, simDt, scaling);
 
     // 3. Projectiles, Hazards, Status Effects, Slash Arcs, Pickups
@@ -1849,16 +1967,16 @@ export class GameController {
     this.tickObjective(simDt);
 
     // Wave / Room Clear progression
-    const besieged = this.objective.kind === 'survive' && this.objective.status === 'active' && this.roomInAct < 4;
+    const besieged = this.objective.kind === 'survive' && this.objective.status === 'active' && this.roomInAct < BOSS_ROOM;
     // Past the first room the next wave arrives before the last straggler falls, so the fight never sags
     const opening = this.act === 1 && this.roomInAct === 1 && this.endlessLoop === 0;
-    const moreWaves = this.roomInAct < 4 && this.waveIndex + 1 < this.totalWaves && this.chest?.state !== 'ambush';
+    const moreWaves = this.roomInAct < BOSS_ROOM && this.waveIndex + 1 < this.totalWaves && this.chest?.state !== 'ambush';
     const straggler = !opening && moreWaves && this.ctx.enemies.length === 1 && !this.ctx.enemies[0].bounty;
     if (!this.roomCleared && (this.ctx.enemies.length === 0 || straggler) && !besieged) {
       if (this.chest?.state === 'ambush') {
         this.onAmbushCleared();
         uiChanged = true;
-      } else if (this.roomInAct < 4 && this.waveIndex + 1 < this.totalWaves) {
+      } else if (this.roomInAct < BOSS_ROOM && this.waveIndex + 1 < this.totalWaves) {
         this.waveIndex += 1;
         this.spawnWave(this.waveIndex);
         this.setBanner(`第 ${this.waveIndex + 1} 波敌军涌出！`, PALETTE.ember, 1.8);
@@ -1942,6 +2060,13 @@ export class GameController {
     };
   }
 
+  /** The champion's health drives the goal bar the way a timer does elsewhere. */
+  private championGauge(): Partial<RoomObjectiveState> {
+    if (this.objective.kind !== 'champion') return {};
+    const c = this.ctx.enemies.find((e) => e.uid === this.objective.targetUid);
+    return { timeLeft: c ? Math.max(0, c.hp) : 0, duration: c?.maxHp ?? 1 };
+  }
+
   private buildBossBanner(): BossBannerState | null {
     const aliveBosses = this.ctx.enemies.filter((e) => e.isBoss && e.alive);
     if (aliveBosses.length === 0) return null;
@@ -1950,8 +2075,8 @@ export class GameController {
     const def = getBossDef(primary.bossId);
 
     const hp = aliveBosses.reduce((sum, b) => sum + Math.max(0, b.hp), 0);
-    const scaling = getEndlessScaling(this.act, this.endlessLoop);
-    const maxPerBoss = Math.max(250, Math.round(def.hp * scaling.hpMult * this.ctx.stats.enemyHpMult));
+    const scaling = this.scaling();
+    const maxPerBoss = Math.max(250, Math.round(def.hp * scaling.hpMult * this.ctx.stats.enemyHpMult * bossHpFactor(this.moonTier)));
     const totalMaxHp = def.isTwinBoss ? maxPerBoss * 2 : primary.maxHp;
     const phase = Math.max(...aliveBosses.map((b) => b.bossPhase));
 
@@ -1994,7 +2119,8 @@ export class GameController {
       totalRoomIndex: this.totalRoomIndex,
       endless: this.endless,
       endlessLoop: this.endlessLoop,
-      objective: { ...this.objective, ...OBJECTIVE_META[this.objective.kind] },
+      objective: { ...this.objective, ...OBJECTIVE_META[this.objective.kind], ...this.championGauge() },
+      moonTier: this.moonTier,
       chest: this.chest?.state ?? null,
       enemiesLeft: this.ctx.enemies.length,
       waveIndex: this.waveIndex,

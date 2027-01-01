@@ -9,6 +9,7 @@ import {
   PALETTE,
   Rect,
 } from '../types';
+import { BOSS_ROOM } from './rooms';
 
 /**
  * Physical Twin Portal Door bounding boxes along the top basalt wall.
@@ -396,13 +397,71 @@ export const ARENA_LAYOUTS: ArenaLayoutDef[] = [
     { id: 'moon_cloister_4', x: 459, y: 366, width: 42, height: 42, kind: 'statue' },
     { id: 'moon_cloister_5', x: 710, y: 366, width: 42, height: 42, kind: 'pillar' },
   ]),
+  makeLayout('bone_forge', '铁骨熔炉', 1, [
+    { x: 150, y: 150 },
+    { x: 480, y: 140 },
+    { x: 810, y: 150 },
+    { x: 130, y: 400 },
+    { x: 830, y: 400 },
+    { x: 480, y: 290 },
+    { x: 330, y: 340 },
+    { x: 630, y: 340 },
+  ], [
+    { id: 'bone_forge_0', x: 250, y: 200, width: 46, height: 46, kind: 'statue' },
+    { id: 'bone_forge_1', x: 664, y: 200, width: 46, height: 46, kind: 'statue' },
+    { id: 'bone_forge_2', x: 446, y: 384, width: 68, height: 44, kind: 'pillar' },
+  ]),
+  makeLayout('split_hall', '断壁深殿', 2, [
+    { x: 200, y: 150 },
+    { x: 760, y: 150 },
+    { x: 340, y: 150 },
+    { x: 620, y: 150 },
+    { x: 160, y: 330 },
+    { x: 800, y: 330 },
+    { x: 340, y: 360 },
+    { x: 620, y: 360 },
+  ], [
+    { id: 'split_hall_0', x: 463, y: 170, width: 34, height: 96, kind: 'pillar' },
+    { id: 'split_hall_1', x: 220, y: 262, width: 84, height: 34, kind: 'pillar' },
+    { id: 'split_hall_2', x: 656, y: 262, width: 84, height: 34, kind: 'pillar' },
+  ]),
+  makeLayout('storm_steps', '雷霆斜阵', 2, [
+    { x: 150, y: 150 },
+    { x: 480, y: 150 },
+    { x: 810, y: 150 },
+    { x: 150, y: 300 },
+    { x: 810, y: 300 },
+    { x: 420, y: 300 },
+    { x: 560, y: 330 },
+    { x: 700, y: 430 },
+  ], [
+    { id: 'storm_steps_0', x: 268, y: 346, width: 44, height: 44, kind: 'statue' },
+    { id: 'storm_steps_1', x: 346, y: 200, width: 44, height: 44, kind: 'pillar' },
+    { id: 'storm_steps_2', x: 570, y: 200, width: 44, height: 44, kind: 'pillar' },
+    { id: 'storm_steps_3', x: 648, y: 346, width: 44, height: 44, kind: 'statue' },
+  ]),
+  makeLayout('moon_crescent', '残月座', 3, [
+    { x: 140, y: 150 },
+    { x: 400, y: 140 },
+    { x: 560, y: 140 },
+    { x: 820, y: 150 },
+    { x: 140, y: 420 },
+    { x: 820, y: 420 },
+    { x: 480, y: 290 },
+    { x: 480, y: 380 },
+  ], [
+    { id: 'moon_crescent_0', x: 214, y: 230, width: 42, height: 42, kind: 'statue' },
+    { id: 'moon_crescent_1', x: 318, y: 320, width: 42, height: 42, kind: 'pillar' },
+    { id: 'moon_crescent_2', x: 600, y: 320, width: 42, height: 42, kind: 'pillar' },
+    { id: 'moon_crescent_3', x: 704, y: 230, width: 42, height: 42, kind: 'statue' },
+  ]),
 ];
 
-/** Combat-room pool per act; a run's layoutSeed picks three distinct rooms from it. */
+/** Combat-room pool per act; a run's layoutSeed shuffles it, so no room repeats within an act. */
 const ACT_LAYOUT_POOLS: Record<1 | 2 | 3, string[]> = {
-  1: ['crypt_twin_pillars', 'sanctum_four_pillars', 'broken_nave', 'ember_gauntlet'],
-  2: ['altar_crucible', 'storm_conduits', 'sanctum_four_pillars', 'ember_gauntlet'],
-  3: ['moon_cloister', 'altar_crucible', 'broken_nave', 'crypt_twin_pillars', 'storm_conduits'],
+  1: ['crypt_twin_pillars', 'sanctum_four_pillars', 'broken_nave', 'ember_gauntlet', 'bone_forge', 'split_hall'],
+  2: ['altar_crucible', 'storm_conduits', 'sanctum_four_pillars', 'ember_gauntlet', 'storm_steps', 'split_hall'],
+  3: ['moon_cloister', 'altar_crucible', 'broken_nave', 'crypt_twin_pillars', 'storm_conduits', 'moon_crescent'],
 };
 
 function pickLayout(act: 1 | 2 | 3, roomInAct: number, seed: number): ArenaLayoutDef {
@@ -423,11 +482,11 @@ function pickLayout(act: 1 | 2 | 3, roomInAct: number, seed: number): ArenaLayou
 
 /**
  * Returns an Act-themed ArenaLayoutDef for any (act, roomInAct) pair.
- * roomInAct === 4 is always the Act Boss Arena.
+ * BOSS_ROOM is always the act's boss arena.
  */
 export function getArenaLayout(act: 1 | 2 | 3, roomInAct: number, layoutSeed = 0): ArenaLayoutDef {
   const theme = ACT_THEMES[act];
-  const isBoss = roomInAct >= 4;
+  const isBoss = roomInAct >= BOSS_ROOM;
 
   const base = isBoss
     ? ARENA_LAYOUTS[3]

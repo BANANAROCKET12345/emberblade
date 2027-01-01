@@ -10,7 +10,8 @@ import {
 } from '../data/boons';
 import { comboTier } from '../engine/combat';
 import { BOSS_LIST, ENEMY_LIST } from '../data/enemies';
-import { UPGRADES, godModeReduction, nextUpgradeCost, upgradeValue } from '../data/upgrades';
+import { BOSS_ROOM } from '../data/rooms';
+import { MAX_MOON_TIER, MOON_TIERS, UPGRADES, godModeReduction, nextUpgradeCost, upgradeValue } from '../data/upgrades';
 import { WEAPON_LIST, WEAPON_MODS, getWeaponDef, getWeaponModById } from '../data/weapons';
 import {
   ELEMENT_META,
@@ -44,6 +45,7 @@ export interface OverlayCallbacks {
   onDismissOnboarding: () => void;
   onResetProgress: () => void;
   onBuyUpgrade: (id: string) => void;
+  onSetMoonTier: (tier: number) => void;
   onOnboardingStepDone?: () => void;
 }
 
@@ -393,13 +395,29 @@ export class UIOverlays {
   }
 
   private renderAltar(state: UIState): void {
-    const { ash, upgrades } = state.meta;
+    const { ash, upgrades, moonTier, moonTierMax } = state.meta;
     this.altarAsh.textContent = String(ash);
-    const key = `${ash}|${JSON.stringify(upgrades)}`;
+    const key = `${ash}|${JSON.stringify(upgrades)}|${moonTier}/${moonTierMax}`;
     if (key === this.lastAltarKey) return;
     this.lastAltarKey = key;
-    const focusedId = (document.activeElement as HTMLElement | null)?.dataset?.upgrade;
-    this.altarList.innerHTML = UPGRADES.map((u) => {
+    const focused = (document.activeElement as HTMLElement | null)?.dataset;
+    const [focusedId, step] = [focused?.upgrade, focused?.step];
+    const rules = moonTier ? MOON_TIERS.slice(0, moonTier).map((m) => m.rule).join('、') : '标准难度';
+    const moonPips = MOON_TIERS.map((_, i) => `<span class="stat-pip${i < moonTier ? ' filled' : ''}"></span>`).join('');
+    const moon = `
+        <div class="altar-row moon-row" style="--weapon-color: ${PALETTE.crimsonBright}">
+          <span class="altar-icon" aria-hidden="true">${icon('moon')}</span>
+          <div class="altar-copy">
+            <div class="altar-name">血月阶 ${moonTier} <span class="stat-pips" aria-label="${moonTier} / ${MAX_MOON_TIER} 阶">${moonPips}</span></div>
+            <p>${rules}${moonTier ? `；血烬收获 +${moonTier * 20}%` : ''}</p>
+            <small>${moonTierMax === 0 ? '斩落血月君王后，可以挑战更高的难度' : moonTierMax < MAX_MOON_TIER ? `已解锁到 ${moonTierMax} 阶，通关后解锁下一阶` : '已全部解锁'}</small>
+          </div>
+          <div class="moon-steps">
+            <button type="button" class="btn btn-stone" data-step="down" data-moon="${moonTier - 1}" aria-label="降低血月阶" ${moonTier <= 0 ? 'disabled' : ''}>${icon('down')}</button>
+            <button type="button" class="btn btn-gold" data-step="up" data-moon="${moonTier + 1}" aria-label="提高血月阶" ${moonTier >= moonTierMax ? 'disabled' : ''}>${icon('up')}</button>
+          </div>
+        </div>`;
+    this.altarList.innerHTML = moon + UPGRADES.map((u) => {
       const rank = upgrades[u.id] ?? 0;
       const cost = nextUpgradeCost(upgrades, u.id);
       const pips = u.costs.map((_, i) => `<span class="stat-pip${i < rank ? ' filled' : ''}"></span>`).join('');
@@ -419,6 +437,7 @@ export class UIOverlays {
     }).join('');
     this.animateFills(this.altarList, this.altarFills);
     if (focusedId) this.altarList.querySelector<HTMLElement>(`[data-upgrade="${focusedId}"]`)?.focus();
+    if (step) this.altarList.querySelector<HTMLElement>(`[data-step="${step}"]:not(:disabled), [data-step]:not(:disabled)`)?.focus();
   }
 
   public sync(state: UIState): void {
@@ -513,6 +532,8 @@ export class UIOverlays {
     this.altarList.addEventListener('click', (e) => {
       const id = (e.target as HTMLElement).closest<HTMLElement>('[data-upgrade]')?.dataset.upgrade;
       if (id) this.cb.onBuyUpgrade(id);
+      const tier = (e.target as HTMLElement).closest<HTMLElement>('[data-moon]')?.dataset.moon;
+      if (tier) this.cb.onSetMoonTier(Number(tier));
     });
     this.setGod.addEventListener('change', () => this.cb.onUpdateSettings({ godMode: this.setGod.checked }));
     this.setReduceFlash.addEventListener('change', () => this.cb.onUpdateSettings({ reduceFlashes: this.setReduceFlash.checked }));
@@ -955,8 +976,8 @@ export class UIOverlays {
   /** Top centre: where the hero is and what this room wants. */
   private renderGoal(state: UIState): void {
     const o = state.objective;
-    const boss = state.roomInAct >= 4;
-    this.hudRoomBadge.textContent = `${state.endless ? `无尽 ${state.endlessLoop} · ` : ''}第${ACT_NAMES[state.act - 1]}幕 · ${boss ? '首领殿' : state.roomInAct}`;
+    const boss = state.roomInAct >= BOSS_ROOM;
+    this.hudRoomBadge.textContent = `${state.endless ? `无尽 ${state.endlessLoop} · ` : ''}第${ACT_NAMES[state.act - 1]}幕 · ${boss ? '首领殿' : `${state.roomInAct}/${BOSS_ROOM}`}${state.moonTier ? ` · 阶${state.moonTier}` : ''}`;
     const wave = `波次 ${Math.min(state.waveIndex + 1, state.totalWaves)}/${state.totalWaves}`;
     let text = wave;
     let glyph = 'swords';
@@ -971,13 +992,17 @@ export class UIOverlays {
       [text, glyph] = [`悬赏 ${Math.ceil(o.timeLeft)} 秒`, o.icon];
       timer = o.timeLeft / o.duration;
     } else if (o.kind === 'bounty') [text, glyph] = [`${o.status === 'won' ? '悬赏达成' : '悬赏逾期'} · ${wave}`, o.icon];
-    else if (o.kind === 'cursed') [text, glyph] = [`诅咒宝箱 · ${wave}`, o.icon];
+    else if (o.kind === 'ritual') [text, glyph] = [`破阵 · 剩 ${o.left ?? 0} 座`, o.icon];
+    else if (o.kind === 'champion' && o.status === 'active') {
+      [text, glyph] = ['击败先锋', o.icon];
+      timer = o.timeLeft / o.duration;
+    } else if (o.kind === 'cursed') [text, glyph] = [`诅咒宝箱 · ${wave}`, o.icon];
     if (this.hudWaveBadge.textContent !== text) this.hudWaveBadge.textContent = text;
     if (glyph !== this.lastGoalIcon) {
       this.lastGoalIcon = glyph;
       this.hudGoalIcon.innerHTML = icon(glyph);
     }
-    this.hudGoalLine.classList.toggle('urgent', timer >= 0 && o.timeLeft < 6);
+    this.hudGoalLine.classList.toggle('urgent', timer >= 0 && o.kind !== 'champion' && o.timeLeft < 6);
     this.hudGoalTimer.hidden = timer < 0;
     if (timer >= 0) this.hudGoalFill.style.transform = `scaleX(${timer.toFixed(3)})`;
   }
@@ -1406,6 +1431,8 @@ export class UIOverlays {
     if (key === this.lastEndKey) return;
     this.lastEndKey = key;
 
+    // The last boss gets its moment before the summary covers it
+    this.overlayEnd.classList.toggle('after-finale', isVictory);
     const panel = this.overlayEnd.querySelector<HTMLElement>('.end-panel');
     panel?.style.setProperty('--end-accent', isVictory ? PALETTE.gold : PALETTE.crimson);
 
@@ -1417,7 +1444,7 @@ export class UIOverlays {
 
     const weapon = getWeaponDef(p.weaponId);
     this.endSubtitle.textContent = isVictory
-      ? `你以「${weapon.name}」斩落血月君王！可继续挑战愈发狂暴的无尽血月模式。`
+      ? `你以「${weapon.name}」斩落血月君王！${state.moonTier < state.meta.moonTierMax ? `血月阶 ${state.moonTier + 1} 已解锁，可在血烬祭坛开启；` : ''}也可以继续挑战无尽血月。`
       : `手持「${weapon.name}」倒在 第${ACT_NAMES[state.act - 1]}幕第 ${state.roomInAct} 室——所有战绩已铭刻于图鉴。`;
 
     this.btnEndEndless.hidden = !isVictory;

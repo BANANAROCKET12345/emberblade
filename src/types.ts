@@ -338,7 +338,7 @@ export interface PlayerState {
   activeRelics: string[];
 }
 
-export type RoomObjectiveKind = 'purge' | 'survive' | 'bounty' | 'cursed';
+export type RoomObjectiveKind = 'purge' | 'survive' | 'bounty' | 'cursed' | 'ritual' | 'champion';
 
 /** What the current room asks for, beyond killing everything. */
 export interface RoomObjectiveState {
@@ -347,6 +347,8 @@ export interface RoomObjectiveState {
   timeLeft: number;
   duration: number;
   targetUid?: number;
+  /** Marked targets still standing, for rooms that have several. */
+  left?: number;
 }
 
 export interface CursedChest {
@@ -492,7 +494,7 @@ export interface EnemyInstance {
   hitKnockback: Vec2;
   /** Time until this enemy can be slammed into a wall again. */
   slamCooldown?: number;
-  /** Marked target of a bounty room. */
+  /** Marked target of the room's objective. */
   bounty?: boolean;
   alive: boolean;
   elite: boolean;
@@ -639,6 +641,9 @@ export interface StyleState {
   peakRank: StyleRank;
 }
 
+/** How a kill looks: by plain steel, or by the element that finished it. */
+export type KillStyle = 'steel' | ElementId;
+
 export type CombatEvent =
   | { type: 'slash'; x: number; y: number; angle: number; comboStep: number; weaponId: WeaponId; color: string }
   | { type: 'hit'; x: number; y: number; damage: number; angle: number; element?: ElementId; enemyUid: number }
@@ -655,7 +660,7 @@ export type CombatEvent =
   | { type: 'revive'; x: number; y: number }
   | { type: 'explosion'; x: number; y: number; radius: number; damage: number; color: string }
   | { type: 'frost_shatter'; x: number; y: number; radius: number; damage: number }
-  | { type: 'enemy_die'; x: number; y: number; defId: EnemyArchetypeId | BossId; isBoss: boolean; color: string; uid: number; vx: number; vy: number }
+  | { type: 'enemy_die'; x: number; y: number; defId: EnemyArchetypeId | BossId; isBoss: boolean; color: string; uid: number; vx: number; vy: number; elite?: boolean; style?: KillStyle; angle?: number; cut?: boolean }
   | { type: 'wall_slam'; x: number; y: number; damage: number; angle: number }
   | { type: 'chest_open'; x: number; y: number }
   | { type: 'objective'; x: number; y: number; text: string; won: boolean }
@@ -788,6 +793,8 @@ export interface UIState {
   endless: boolean;
   endlessLoop: number;
   objective: RoomObjectiveState & { name: string; brief: string; icon: string };
+  /** Moon tier of the run in progress. */
+  moonTier: number;
   chest: CursedChest['state'] | null;
   enemiesLeft: number;
   waveIndex: number;
@@ -907,6 +914,7 @@ export interface RunRecord {
   kills: number;
   durationSec: number;
   ashEarned: number;
+  moonTier?: number;
 }
 
 export interface MetaProgress {
@@ -930,6 +938,9 @@ export interface MetaProgress {
   upgrades: Record<string, number>;
   /** Deaths suffered while God Mode is on; raises its damage reduction. */
   assistDeaths: number;
+  /** Difficulty chosen for the next run, and the highest one unlocked. */
+  moonTier: number;
+  moonTierMax: number;
 }
 
 export interface SavedRunData {
@@ -960,6 +971,7 @@ export interface SavedRunData {
   doorRewards?: [DoorRewardType, DoorRewardType];
   revivesLeft?: number;
   chest?: 'ready' | 'won' | 'done';
+  moonTier?: number;
 }
 
 export interface TickResult {

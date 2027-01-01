@@ -618,13 +618,13 @@ export function applyDamageToEnemy(
 
   // Check death
   if (enemy.hp <= 0 && enemy.alive) {
-    handleEnemyDeath(ctx, enemy);
+    handleEnemyDeath(ctx, enemy, { element: options.element, angle, cut: Boolean(options.canTriggerOnHit) });
   }
 
   return finalDamage;
 }
 
-function handleEnemyDeath(ctx: CombatContext, enemy: EnemyInstance): void {
+function handleEnemyDeath(ctx: CombatContext, enemy: EnemyInstance, blow: { element?: ElementId; angle?: number; cut?: boolean } = {}): void {
   enemy.alive = false;
   ctx.telemetry.kills += 1;
   const styleMult = 1 + STYLE_RANK_INDEX[ctx.style.rank] * 0.15;
@@ -645,6 +645,11 @@ function handleEnemyDeath(ctx: CombatContext, enemy: EnemyInstance): void {
     uid: enemy.uid,
     vx: enemy.hitKnockback.x,
     vy: enemy.hitKnockback.y,
+    elite: enemy.elite,
+    // Ice always shatters, whatever broke it
+    style: enemy.frozenTimer > 0 ? 'frost' : blow.element ?? 'steel',
+    angle: blow.angle ?? 0,
+    cut: blow.cut && enemy.frozenTimer <= 0,
   });
   if (enemy.elite || enemy.isBoss) triggerHitstop(ctx, enemy.isBoss ? 0.12 : 0.075);
 
@@ -2432,7 +2437,7 @@ export function updateStatusEffects(ctx: CombatContext, dt: number): void {
       enemy.hp = Math.max(0, enemy.hp - tickDmg);
       ctx.telemetry.damageDealt += tickDmg;
       if (enemy.hp <= 0 && enemy.alive) {
-        handleEnemyDeath(ctx, enemy);
+        handleEnemyDeath(ctx, enemy, { element: 'ember' });
         continue;
       }
       if (enemy.burnTimer <= 0) {

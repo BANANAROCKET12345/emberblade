@@ -81,11 +81,11 @@ describe('room planner', () => {
     for (let s = 1; s < 30; s++) expect(planRoom(1, 1, s, 0)).toEqual(planRoom(1, 1, 0, 0));
   });
 
-  it('never builds an empty or overcrowded wave, and gives every act two special rooms', () => {
+  it('never builds an empty or overcrowded wave, and gives every act one room of each kind', () => {
     for (let seed = 1; seed <= 300; seed++) {
       for (const act of [1, 2, 3] as const) {
         const kinds: string[] = [];
-        for (const room of [1, 2, 3]) {
+        for (const room of [1, 2, 3, 4, 5, 6]) {
           const plan = planRoom(act, room, seed, seed % 3);
           kinds.push(plan.objective);
           for (const wave of plan.waves) {
@@ -96,8 +96,8 @@ describe('room planner', () => {
             expect(heavy).toBeLessThanOrEqual(2);
           }
         }
-        expect(kinds.filter((k) => k !== 'purge')).toHaveLength(2);
-        expect(new Set(kinds).size).toBe(3);
+        expect(kinds[3]).toBe('champion');
+        expect([...kinds].sort()).toEqual(['bounty', 'champion', 'cursed', 'purge', 'ritual', 'survive']);
       }
     }
   });

@@ -220,7 +220,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     nameEn: 'IRON REAPER',
     title: '第一幕守门魔像 · 烬铁熔炉之主',
     description: '挥舞炽热大砍刀的钢铁巨兽。二阶段进入沸腾熔火狂怒，劈斩附带扇形弹幕与裂地冲击波！',
-    hp: 4400,
+    hp: 4600,
     speed: 128,
     radius: 36,
     damage: 18,
@@ -255,7 +255,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     nameEn: 'STORM TWINS',
     title: '第二幕双子首领 · 苍雷与凛霜',
     description: '同步协战的双生构装体：雷傀轰击交叉电球，霜傀突进冻结。击破其一后另一具将进入超频暴走！',
-    hp: 2700, // Each twin
+    hp: 4000, // Each twin
     speed: 146,
     radius: 28,
     damage: 16,
@@ -291,7 +291,7 @@ export const BOSSES: Record<BossId, BossDef> = {
     nameEn: 'CRIMSON SOVEREIGN',
     title: '终幕君主 · 猩红蚀月之影',
     description: '血月圣殿的古老君王，手持双红刃与蚀月法阵。二阶段召唤血月天蚀，弹幕如雨——唯有用弹反、极闪与潜地才能斩断永恒黑夜！',
-    hp: 6200,
+    hp: 8800,
     speed: 152,
     radius: 34,
     damage: 20,
@@ -335,7 +335,7 @@ export const BOSS_LIST: BossDef[] = [
 ];
 
 /**
- * Act 1–3 Room Wave Tables (3 Combat Rooms + 1 Boss Room per Act = 12 Rooms total before Endless)
+ * Act 1–3 wave tables. `roomInAct` is the stage of the act (1 early, 3 late); two rooms share a stage.
  * Room 1 starts immediately with 3 Thralls + 2 Acolytes for instant action & parry opportunities!
  */
 export const ROOM_WAVE_TABLES: RoomWaveTable[] = [
@@ -502,24 +502,31 @@ export interface EndlessScaleFactors {
   eliteChanceBonus: number;
 }
 
-export function getEndlessScaling(act: 1 | 2 | 3, endlessLoop: number): EndlessScaleFactors {
-  // Boons stack up fast, so later acts must grow faster than the first few pickups
-  const actHpBase = act === 1 ? 1.25 : act === 2 ? 1.95 : 2.9;
-  const actDmgBase = act === 1 ? 1.0 : act === 2 ? 1.35 : 1.65;
+/** Enemy health by room. Boons multiply each other, so the hero's power speeds up and this has to as well. */
+const healthAt = (step: number): number => 1.25 * Math.exp(0.11 * step + 0.0035 * step * step);
+const BASE_DAMAGE = 0.85;
+const DAMAGE_GROWTH = 1.06;
+const ROOMS_IN_ACT = 7;
+
+/** `roomInAct` counts from 1 and includes the boss room. */
+export function getEndlessScaling(act: 1 | 2 | 3, endlessLoop: number, roomInAct = 1): EndlessScaleFactors {
+  const step = (act - 1) * ROOMS_IN_ACT + roomInAct - 1;
 
   if (endlessLoop <= 0) {
     return {
-      hpMult: actHpBase,
-      damageMult: actDmgBase,
+      hpMult: healthAt(step),
+      damageMult: BASE_DAMAGE * Math.pow(DAMAGE_GROWTH, step),
       speedMult: 1.0,
       goldMult: 1.0 + (act - 1) * 0.2,
       eliteChanceBonus: 0,
     };
   }
 
+  // A loop starts about where the last act stood and climbs more gently
+  const late = 14 + step * 0.45;
   return {
-    hpMult: actHpBase * Math.pow(1.38, endlessLoop),
-    damageMult: actDmgBase * Math.pow(1.16, endlessLoop),
+    hpMult: healthAt(late) * Math.pow(1.5, endlessLoop),
+    damageMult: BASE_DAMAGE * Math.pow(DAMAGE_GROWTH, late) * Math.pow(1.16, endlessLoop),
     speedMult: Math.min(1.42, 1.0 + endlessLoop * 0.08),
     goldMult: 1.3 + endlessLoop * 0.35,
     eliteChanceBonus: Math.min(0.65, endlessLoop * 0.18),

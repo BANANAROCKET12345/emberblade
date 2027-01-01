@@ -100,8 +100,31 @@ export function nextUpgradeCost(upgrades: Record<string, number>, id: string): n
   return def.costs[upgrades[id] ?? 0] ?? null;
 }
 
-export function computeAshReward(roomsCleared: number, kills: number, victory: boolean): number {
-  return roomsCleared * 5 + Math.floor(kills / 4) + (victory ? 40 : 0);
+/** Moon tiers (血月阶): each one keeps the rules of those below it. Beating a tier unlocks the next. */
+export const MOON_TIERS: ReadonlyArray<{ rule: string }> = [
+  { rule: '敌人生命 +18%' },
+  { rule: '敌人伤害 +20%' },
+  { rule: '精英敌人更多' },
+  { rule: '敌人速度 +8%' },
+  { rule: '首领生命 +35%' },
+];
+export const MAX_MOON_TIER = MOON_TIERS.length;
+
+export const bossHpFactor = (tier: number): number => (tier >= 5 ? 1.35 : 1);
+
+export function applyMoonTier<T extends { hpMult: number; damageMult: number; speedMult: number; eliteChanceBonus: number }>(s: T, tier: number): T {
+  if (tier <= 0) return s;
+  return {
+    ...s,
+    hpMult: s.hpMult * 1.18,
+    damageMult: s.damageMult * (tier >= 2 ? 1.2 : 1),
+    eliteChanceBonus: s.eliteChanceBonus + (tier >= 3 ? 0.14 : 0),
+    speedMult: s.speedMult * (tier >= 4 ? 1.08 : 1),
+  };
+}
+
+export function computeAshReward(roomsCleared: number, kills: number, victory: boolean, tier = 0): number {
+  return Math.round((roomsCleared * 5 + Math.floor(kills / 4) + (victory ? 40 : 0)) * (1 + tier * 0.2));
 }
 
 /** God Mode: 20% damage reduction, +2% for each death, capped at 60%. */
