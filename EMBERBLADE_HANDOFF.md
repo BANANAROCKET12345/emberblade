@@ -1,6 +1,6 @@
 # EMBERBLADE 交接文档
 
-更新：2026-12-31
+更新：2027-01-01
 
 ## 结构
 
@@ -28,9 +28,40 @@
 
 40 像素等于 3D 里的 1 个单位，模型默认面向 +X。
 
-角色建模：`sculpt.ts` 是雕刻工具（`sculpt` 融合形体、`lock` 发束/甲片/角、`skirt` 衣摆），`hero.ts` 是主角和披风，
+## 角色模型（`.glb`）
+
+主角、三位首领和六种敌人用 `public/models/` 里的骨骼模型；冲撞兽、方尖碑、分裂体仍由代码雕刻。任何模型缺失、损坏或
+12 秒内没下载完，都会自动用回代码雕刻的版本。
+
+**换成自己的模型**（混元3D、Tripo3D、Meshy、Mixamo 等）：
+
+1. 导出带骨骼的 `.glb`，尽量不超过 1.5 MB，贴图 512–1024 像素。
+2. 覆盖同名文件，例如 `hero.glb`、`boss_iron_reaper.glb`。
+3. `npm run build` 后重新部署。身高、朝向、脚底高度、动作和武器都会自动对上。
+
+模型自带的动作优先；缺的动作从 `humanoid-anims.glb` 转接过去（骨骼名和静止姿势可以不同）。没有骨骼的模型也能显示，但只会整体倾斜。
+导出时用了 Draco 压缩的要先转成普通或 Meshopt 格式，否则会用回雕刻版本。
+
+不满意时改 `manifest.json`，不用动代码：
+
+| 字段 | 作用 |
+| --- | --- |
+| `height` | 头顶高度（世界单位），角和光环不算 |
+| `scale` | 在身高之外再放大 |
+| `facing` | 朝向修正角度；不填时按骨骼自动判断，没有骨骼又背对镜头的填 `180` |
+| `tint` / `glow` | 乘到底色和自发光上的颜色 |
+| `clips` | 指定 `idle`、`run`、`attack`（可多个）、`dash`、`hit`、`death` 用哪个动作 |
+| `grip` | 武器在手里的微调：`position`、`rotation`（度）、`scale` |
+| `cape` | 是否画游戏自带的披风；不填时，模型里有名为 cape/cloak 的部件就不画 |
+
+代码：`glbAssets.ts` 负责清单、归一化、骨骼和动作匹配、动作转接、材质效果；`hero.ts` 和 `models.ts` 的 `drive` 决定播哪个动作；
+`modelFiles.ts` 让下载和主脚本同时开始。上半身和下半身分两层播放，所以能边跑边砍。单文件版（`build:single`）从磁盘打开时读不到模型，会用雕刻版本。
+
+## 代码雕刻的角色
+
+`sculpt.ts` 是雕刻工具（`sculpt` 融合形体、`lock` 发束/甲片/角、`skirt` 衣摆），`hero.ts` 是主角和披风，
 `models.ts` 是敌人和 Boss，`rig.ts` 负责拼装和缓存。加载时只生成当前武器的主角；其余武器、敌人和 Boss 由
-`prepareInBackground` 在标题页后台逐件生成，新增角色要能被 `heroJobs` 或 `enemyJobs` 覆盖到。着色器在 `warmUp` 里用
+`prepareInBackground` 在标题页后台逐件生成（已有 `.glb` 的会跳过），新增角色要能被 `heroJobs` 或 `enemyJobs` 覆盖到。着色器在 `warmUp` 里用
 `compileAsync` 并行编译，新增材质变体要让它在那一刻已经在场景里，否则首次绘制会卡顿。
 界面也一样：`paintCombatUi`（`src/main.ts`）在加载画面背后先把战斗 HUD 和触屏按钮的各种状态（按下、弹反、冷却、奥义就绪）画一遍；新增按钮状态要加进 `TOUCH_LOOKS`。`tests/models.test.ts` 会检查三角面预算。
 

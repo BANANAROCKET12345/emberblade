@@ -1,3 +1,4 @@
+import { prefetchTitleModels } from './render3d/modelFiles';
 import './style.css';
 import './ui.css';
 
@@ -28,6 +29,7 @@ const ENEMY_LOCK_RANGE = 360;
 const wants3D = new URLSearchParams(window.location.search).get('renderer') !== '2d';
 const renderer3D = wants3D ? import('./render3d/renderer3d') : null;
 renderer3D?.catch(() => undefined);
+if (wants3D) prefetchTitleModels();
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;

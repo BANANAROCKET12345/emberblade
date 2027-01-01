@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GlbActor, glbLibrary } from './glbAssets';
 import { getBossDef, getEnemyDef } from '../data/enemies';
 import { EnemyArchetypeId, EnemyInstance, PALETTE } from '../types';
 import { ActorUniforms, ball, blade, cone, createActorMaterial, cyl, facet, gem, lathe, PartBuilder, Surface, torus } from './parts';
@@ -611,10 +612,14 @@ const BOSS_RIGS: Record<string, RigDef> = {
 };
 
 /** Sculpts every enemy and boss; doing this mid-fight would cost a frame. */
-export const enemyJobs = (): SculptJob[] =>
-  Object.entries({ ...ENEMY_RIGS, ...BOSS_RIGS }).flatMap(([key, def]) => rigJobs(key, def));
+export const enemyJobs = (has: (id: string) => boolean = () => false): SculptJob[] =>
+  Object.entries({ ...ENEMY_RIGS, ...BOSS_RIGS }).filter(([key]) => !has(key)).flatMap(([key, def]) => rigJobs(key, def));
+
+/** Everyone who may have a rigged model, in the order the acts bring them on. */
+export const ENEMY_MODEL_IDS = [...new Set(['thrall', 'acolyte', 'crusher', 'iron_reaper', ...Object.keys(ENEMY_RIGS), ...Object.keys(BOSS_RIGS)])];
 
 const HOVERS = new Set<string>(['acolyte', 'obelisk', 'wraith', 'storm_twins', 'crimson_sovereign']);
+const UP = new THREE.Vector3(0, 1, 0);
 const DEATH_TIME = 0.55;
 
 function rigKey(e: EnemyInstance): string {
@@ -624,7 +629,10 @@ function rigKey(e: EnemyInstance): string {
 export class EnemyModel {
   readonly root = new THREE.Group();
   readonly uid: number;
-  private readonly rig: Rig;
+  private readonly rig: Rig | null;
+  private readonly actor: GlbActor | null;
+  private swings = 0;
+  private wasBusy = false;
   private readonly uniforms: ActorUniforms;
   private readonly material: THREE.MeshStandardMaterial;
   private readonly baseScale: number;
@@ -635,6 +643,7 @@ export class EnemyModel {
   private deathT = 0;
   private readonly fling = new THREE.Vector3();
   private tumble = 0;
+  private guard = 0;
 
   constructor(e: EnemyInstance) {
     const { material, uniforms } = createActorMaterial(e.elite ? PALETTE.gold : '#5f7488');
@@ -643,16 +652,23 @@ export class EnemyModel {
     this.uid = e.uid;
     uniforms.uFill.value = e.isBoss ? 0.3 : 0.14;
     const key = rigKey(e);
-    this.rig = buildRig(key, e.isBoss ? BOSS_RIGS[key] : ENEMY_RIGS[e.defId as EnemyArchetypeId], material, this.root);
+    const asset = glbLibrary.get(key);
+    this.actor = asset && new GlbActor(asset, uniforms);
+    if (this.actor) {
+      this.root.add(this.actor.root);
+      // Painted textures are darker than the sculpted figures' flat colours
+      uniforms.uFill.value = e.isBoss ? 0.55 : 0.38;
+    }
+    this.rig = this.actor ? null : buildRig(key, e.isBoss ? BOSS_RIGS[key] : ENEMY_RIGS[e.defId as EnemyArchetypeId], material, this.root);
     const baseRadius = e.isBoss && e.bossId ? getBossDef(e.bossId).radius : getEnemyDef(e.defId as EnemyArchetypeId).radius;
     this.baseScale = e.radius / baseRadius;
-    this.bodyY = this.rig.body.position.y;
+    this.bodyY = this.rig?.body.position.y ?? 0;
     this.yaw = e.facing;
   }
 
   /** World height of the model, used to place health bars and text. */
   get height(): number {
-    return (this.bodyY + 1.15) * this.baseScale;
+    return (this.actor ? this.actor.height * 1.1 + 0.1 : this.bodyY + 1.15) * this.baseScale;
   }
 
   get dead(): boolean {
@@ -673,6 +689,12 @@ export class EnemyModel {
     this.deathT += dt;
     const t = clamp(this.deathT / DEATH_TIME, 0, 1);
     this.uniforms.uDissolve.value = t;
+    if (this.actor) {
+      const clip = this.actor.clip('death');
+      this.actor.play('upper', clip, { at: t * 0.5 });
+      this.actor.play('lower', clip, { at: t * 0.5 });
+      this.actor.step(dt, 20);
+    }
     if (this.tumble === 0) {
       this.root.position.y += dt * 0.35;
       this.root.rotation.z = t * 0.35;
@@ -689,7 +711,6 @@ export class EnemyModel {
   }
 
   update(e: EnemyInstance, time: number, dt: number): void {
-    const r = this.rig;
     const frozen = e.frozenTimer > 0;
     const step = frozen ? 0 : dt;
     this.spawnT = Math.min(1, this.spawnT + dt * 2.6);
@@ -712,6 +733,60 @@ export class EnemyModel {
     this.root.rotation.set(0, -this.yaw, 0);
     this.root.scale.setScalar(1.1 * this.baseScale * lerp(0.6, 1, this.spawnT));
 
+    if (this.actor) this.drive(this.actor, e, speed, windup, t, time, step);
+    else if (this.rig) this.poseRig(this.rig, e, speed, windup, attack, time, step);
+
+    this.uniforms.uFlash.value = clamp(e.hitFlash / 0.14, 0, 1) * 0.85;
+    this.uniforms.uFrost.value = lerp(this.uniforms.uFrost.value, frozen ? 1 : e.chillTimer > 0 ? 0.45 : 0, damp(12, dt));
+    this.uniforms.uGlow.value = 1 + windup * 1.3 + (e.isBoss ? (e.bossPhase - 1) * 0.4 : 0) - (stunned ? 0.7 : 0);
+  }
+
+  /** Chooses clips for a rigged model from what the simulation says the enemy is doing. */
+  private drive(a: GlbActor, e: EnemyInstance, speed: number, windup: number, t: number, time: number, dt: number): void {
+    const moving = speed > 14;
+    const striking = e.state === 'attack';
+    const busy = e.state === 'windup' || striking;
+    if (busy && !this.wasBusy) this.swings++;
+    this.wasBusy = busy;
+    const stunned = e.state === 'stunned';
+    const idle = a.clip('idle');
+    const run = a.clip('run') ?? idle;
+    const gait = moving ? run : idle;
+    const pace = moving && run !== idle ? clamp(speed / (this.baseScale * 70), 0.6, 2.2) : 1;
+    let rate = 12;
+    a.play('lower', gait, { speed: pace });
+    // The warden keeps his shield up while he walks
+    a.play('upper', e.defId === 'warden' ? idle : gait, { speed: e.defId === 'warden' ? 1 : pace });
+    const clip = a.clip('attack', this.swings + e.uid);
+    if (clip && (busy || e.state === 'recover')) {
+      const [s0, s1] = clip.strike;
+      const at = e.state === 'windup' ? lerp(Math.max(0, s0 - 0.3), s0, 1 - (1 - t) ** 2) : striking ? lerp(s0, s1, Math.min(1, t * 1.5)) : lerp(s1, Math.min(1, s1 + 0.3), t);
+      a.play('upper', clip, { at });
+      if (!moving || striking) a.play('lower', clip, { at });
+      rate = striking ? 36 : 14;
+    } else if (stunned) {
+      a.play('upper', a.clip('hit'), { at: 0.45 + Math.sin(time * 4) * 0.12 });
+    }
+    a.step(dt, rate);
+
+    if (!clip && busy) {
+      a.turn('spine', UP, striking ? lerp(-0.6, 0.8, t) : -0.6 * windup);
+      a.turn('upperArmR', UP, striking ? lerp(-1, 1.2, t) : -windup);
+    }
+    // Shield lowers whenever the guard is actually down, so the opening is visible
+    if (e.defId === 'warden') {
+      const open = stunned || e.state === 'recover';
+      this.guard = lerp(this.guard, open ? 1 : 0, damp(12, dt));
+      a.turn('upperArmL', UP, this.guard * 1.2);
+    }
+    const lunge = striking ? -0.2 * (1 - t) : windup * 0.12;
+    const roll = stunned ? Math.sin(time * 5) * 0.12 : 0;
+    a.root.rotation.set(roll, 0, lerp(a.root.rotation.z, stunned ? 0.16 : lunge - (HOVERS.has(e.defId) && moving ? 0.14 : 0), damp(16, dt)));
+  }
+
+  /** Moves a sculpted figure, which has rigid limbs instead of a skeleton. */
+  private poseRig(r: Rig, e: EnemyInstance, speed: number, windup: number, attack: number, time: number, step: number): void {
+    const stunned = e.state === 'stunned';
     const sw = Math.sin(this.phase);
     const moving = clamp(speed / 90, 0, 1);
     if (r.legR) r.legR.rotation.z = sw * 0.7 * moving;
@@ -742,10 +817,6 @@ export class EnemyModel {
       if (e.defId === 'crimson_sovereign') r.orbit.rotation.x += step * spin * 0.5;
       else r.orbit.rotation.y += step * spin;
     }
-
-    this.uniforms.uFlash.value = clamp(e.hitFlash / 0.14, 0, 1) * 0.85;
-    this.uniforms.uFrost.value = lerp(this.uniforms.uFrost.value, frozen ? 1 : e.chillTimer > 0 ? 0.45 : 0, damp(12, dt));
-    this.uniforms.uGlow.value = 1 + windup * 1.3 + (e.isBoss ? (e.bossPhase - 1) * 0.4 : 0) - (stunned ? 0.7 : 0);
   }
 
   private poseArms(e: EnemyInstance, r: Rig, windup: number, attack: number, walk: number, dt: number): void {
@@ -781,6 +852,7 @@ export class EnemyModel {
 
   dispose(): void {
     this.root.removeFromParent();
+    this.actor?.dispose();
     this.material.dispose();
   }
 }

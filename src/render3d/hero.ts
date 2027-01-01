@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getWeaponDef } from '../data/weapons';
 import { PALETTE, PlayerState, WeaponId } from '../types';
 import { actorClock, ActorUniforms, ball, blade, createActorMaterial, cyl, gem, PartBuilder, Surface, torus } from './parts';
+import { ActorAsset, BoneRole, GlbActor, glbLibrary } from './glbAssets';
 import { BRONZE, buildRig, rigJobs, DARK_IRON, glow, IRON, LEATHER, Rig, RigDef, SculptJob, STEEL } from './rig';
 import { bladeOutline, lock, P3, Sculpt, sculpt, skirt } from './sculpt';
 import { clamp, damp, lerp, lerpAngle, wx, wz } from './space';
@@ -49,6 +50,21 @@ function heroWeapon(b: PartBuilder, id: WeaponId, side = 1): void {
     b.add(ball(0.075, 18, 14), GOLD, [1.48, -0.32, 0]);
     b.add(gem(0.04, 2), glow(PALETTE.ember, 3), [1.48, -0.255, 0]);
   }
+}
+
+const weaponCache = new Map<string, THREE.BufferGeometry>();
+
+/** The weapon alone, with its grip at the origin and the blade along +X. */
+function weaponGeometry(id: WeaponId, side: 1 | -1): THREE.BufferGeometry {
+  const key = `${id}${side}`;
+  let geo = weaponCache.get(key);
+  if (!geo) {
+    const b = new PartBuilder();
+    heroWeapon(b, id, side);
+    geo = b.build().translate(id === 'daggers' ? -0.42 : -0.47, 0.32, 0);
+    weaponCache.set(key, geo);
+  }
+  return geo;
 }
 
 /** Skull shared by the skin mesh and by the code that places the face on it. */
@@ -399,6 +415,19 @@ class Drape {
   }
 }
 
+const UP = new THREE.Vector3(0, 1, 0);
+const FRONT = new THREE.Vector3(1, 0, 0);
+const SIDE = new THREE.Vector3(0, 0, 1);
+const NECK = new THREE.Vector3();
+
+interface Portrait { clip: string; at?: number; /** Rolls the weapon in the fist so its blade faces the lens. */ roll?: number; turns: Array<[BoneRole, THREE.Vector3, number]> }
+/** Title stances: a frame of a clip, then a few joints turned by hand. */
+export const PORTRAITS: Record<WeaponId, Portrait> = {
+  katana: { clip: 'Idle_Shield', turns: [['neck', SIDE, 0.1]] },
+  daggers: { clip: 'Attack_C', at: 0.3, turns: [['neck', SIDE, 0.12]] },
+  scythe: { clip: 'Attack_Heavy', at: 0.2, roll: 1.35, turns: [['neck', SIDE, 0.08]] },
+};
+
 export class HeroModel {
   readonly root = new THREE.Group();
   private readonly uniforms: ActorUniforms;
@@ -411,6 +440,12 @@ export class HeroModel {
   /** Runs from 1 to 0 after a weapon change and spins the hero on the title screen. */
   private flourish = 0;
   private readonly drapes: Drape[];
+  /** The rigged model; null while the sculpted figure stands in for it. */
+  private actor: GlbActor | null = null;
+  private readonly arms: THREE.Mesh[] = [];
+  /** Hangs the cape from the model's neck without inheriting the bone's twist. */
+  private readonly capeMount = new THREE.Group();
+  private deadFor = 0;
   private readonly cloth: THREE.Material;
 
   /** `echo` builds the see-through double left behind by a dash. */
@@ -428,19 +463,136 @@ export class HeroModel {
   }
 
   setWeapon(id: WeaponId): void {
-    if (this.weapon === id) return;
+    const asset = glbLibrary.get('hero');
+    if (this.weapon === id && (this.actor || !asset)) return;
     this.weapon = id;
+    this.flourish = 1;
+    if (asset) {
+      this.armModel(asset, id);
+      return;
+    }
     this.root.clear();
     this.rig = buildRig(`hero-${id}`, heroRig(id), this.material, this.root);
     this.rig.head!.scale.setScalar(0.82);
     this.rig.legR!.scale.y = this.rig.legL!.scale.y = LEG_STRETCH;
-    this.flourish = 1;
     this.drapes.forEach((d) => this.rig.body.add(d.mesh));
+  }
+
+  private armModel(asset: ActorAsset, id: WeaponId): void {
+    if (!this.actor) {
+      this.root.clear();
+      this.actor = new GlbActor(asset, this.uniforms);
+      this.uniforms.uFill.value = 0.2;
+      this.root.add(this.actor.root);
+      if (asset.entry.cape ?? !asset.hasCape) {
+        this.root.add(this.capeMount);
+        this.drapes.forEach((d) => this.capeMount.add(d.mesh));
+      }
+      for (const side of ['handR', 'handL'] as const) {
+        const mesh = new THREE.Mesh(weaponGeometry('katana', 1), this.material);
+        mesh.castShadow = mesh.receiveShadow = true;
+        mesh.frustumCulled = false;
+        if (!this.actor.hold(side, mesh) && side === 'handR') {
+          // No hand bone to be found: carry the weapon at the hip instead of losing it
+          mesh.position.set(0.1, this.actor.height * 0.5, 0.35);
+          this.actor.root.add(mesh);
+        }
+        this.arms.push(mesh);
+      }
+    }
+    this.arms[0].geometry = weaponGeometry(id, 1);
+    this.arms[1].geometry = weaponGeometry(id, -1);
+    this.arms[1].visible = id === 'daggers';
+  }
+
+  /** Chooses clips for the rigged model and layers the small touches on top. */
+  private drive(a: GlbActor, p: PlayerState, time: number, dt: number, title: boolean, speed: number): void {
+    const moving = speed > 25;
+    const attacking = p.attackState !== 'idle';
+    const t = clamp(p.attackTimer / Math.max(0.001, p.attackDuration), 0, 1);
+    this.deadFor = p.alive ? 0 : this.deadFor + dt;
+    let rate = 14;
+    let steer = 0;
+
+    const idle = a.clip('idle');
+    const run = a.clip('run') ?? idle;
+    if (moving) {
+      // Legs follow the direction of travel; past a right angle they run backwards
+      let rel = Math.atan2(Math.sin(Math.atan2(p.vy, p.vx) - this.yaw), Math.cos(Math.atan2(p.vy, p.vx) - this.yaw));
+      const back = Math.abs(rel) > 1.75;
+      if (back) rel -= Math.sign(rel) * Math.PI;
+      steer = rel * 0.85;
+      const pace = clamp(speed / 165, 0.6, 1.9) * (back ? -0.9 : 1);
+      a.play('lower', run, { speed: pace });
+      a.play('upper', run, { speed: pace });
+    } else {
+      a.play('lower', idle);
+      a.play('upper', idle);
+    }
+
+    this.arms[0].rotation.x = title ? (PORTRAITS[p.weaponId].roll ?? 0) : 0;
+    let swing = 0;
+    if (attacking) {
+      const list = this.actor!.asset.clips.attack;
+      const clip = a.clip('attack', p.comboIndex);
+      const dir = p.comboIndex === 1 ? -1 : 1;
+      if (clip) {
+        const [s0, s1] = clip.strike;
+        const at = p.attackState === 'windup' ? lerp(Math.max(0, s0 - 0.16), s0, t) : p.attackState === 'active' ? lerp(s0, s1, 1 - (1 - t) ** 1.6) : lerp(s1, Math.min(1, s1 + 0.22), t);
+        a.play('upper', clip, { at });
+        if (!moving) a.play('lower', clip, { at });
+        rate = 42;
+      }
+      const e = p.attackState === 'windup' ? -t : p.attackState === 'active' ? lerp(-1, 1, 1 - (1 - t) ** 2) : 1 - t;
+      // Extra body turn: a little to sell the clip, a lot when the model has no swing of its own
+      swing = e * dir * (!clip ? 1 : (list?.length ?? 0) < 3 && p.comboIndex ? 0.5 : 0.22);
+    } else if (p.hitFlash > 0 && a.has('hit')) {
+      a.play('upper', a.clip('hit'), { at: 1 - clamp(p.hitFlash / 0.22, 0, 1) });
+      rate = 30;
+    }
+    const dashing = p.dashTimer > 0;
+    if (dashing && !attacking) {
+      const clip = a.clip('dash');
+      const at = 0.18 + 0.3 * (1 - clamp(p.dashTimer / 0.17, 0, 1));
+      a.play('upper', clip, { at });
+      a.play('lower', clip, { at });
+      if (clip) steer = 0;
+      rate = 40;
+    }
+    if (!p.alive) {
+      const clip = a.clip('death');
+      const at = clip ? (this.deadFor * 1.5) / clip.duration : 0;
+      a.play('upper', clip, { at });
+      a.play('lower', clip, { at });
+      steer = 0;
+    }
+    if (title) {
+      const pose = PORTRAITS[p.weaponId];
+      const clip = a.asset.named(pose.clip) ?? idle;
+      a.play('upper', clip, { at: pose.at });
+      a.play('lower', clip, { at: pose.at });
+    }
+    a.step(dt, rate);
+
+    if (steer) a.steer(steer);
+    if (title) for (const [role, axis, angle] of PORTRAITS[p.weaponId].turns) a.turn(role, axis, angle + Math.sin(time * 1.5) * 0.012);
+    if (swing) {
+      a.turn('spine', UP, swing * 0.7);
+      if (!a.has('attack')) a.turn('upperArmR', UP, swing * 1.3);
+    }
+    // The off hand crosses over with the second dagger
+    if (attacking && p.weaponId === 'daggers') a.turn('upperArmL', UP, -swing * 4.2);
+    const spin = attacking && p.weaponId === 'scythe' && p.comboIndex === 2 && p.attackState === 'active' ? (1 - (1 - t) ** 2) * Math.PI * 2 : 0;
+    a.root.rotation.set(0, spin, dashing ? (a.has('dash') ? -0.16 : -0.6) : !a.has('run') && moving ? -0.14 : 0);
+    if (!a.has('death') && !p.alive) a.root.rotation.z = Math.min(1.45, this.deadFor * 3);
+
+    if (!a.locate('neck', NECK) && !a.locate('chest', NECK)) NECK.set(0, a.height * 0.84, 0);
+    this.capeMount.position.set(NECK.x + 0.005, NECK.y - 0.5, NECK.z).applyAxisAngle(UP, spin);
+    this.capeMount.rotation.y = spin;
   }
 
   update(p: PlayerState, time: number, dt: number, title: boolean): void {
     this.setWeapon(p.weaponId);
-    const r = this.rig;
     const speed = title ? 0 : Math.hypot(p.vx, p.vy);
     const dashing = p.dashTimer > 0;
     this.phase += dt * clamp(speed / 22, 0, 16);
@@ -462,13 +614,9 @@ export class HeroModel {
     this.root.position.y = -sink * 1.7;
     this.root.visible = sink < 0.98;
 
-    const swing = Math.sin(this.phase);
-    const moving = clamp(speed / 180, 0, 1);
-    r.legR!.rotation.z = swing * 0.8 * moving;
-    r.legL!.rotation.z = -swing * 0.8 * moving;
-    r.body.position.y = HIP + Math.abs(Math.cos(this.phase)) * 0.05 * moving + Math.sin(time * 2.1) * 0.012;
-    r.body.rotation.set(0, 0, dashing ? -0.75 : -0.16 * moving);
-    r.head!.rotation.y = Math.sin(time * 0.7) * 0.08 - (title ? 0.12 : 0);
+    actorClock.value = time;
+    if (this.actor) this.drive(this.actor, p, time, dt, title, speed);
+    else this.poseRig(p, time, title, speed, dashing);
 
     const lift = clamp(speed / 380, 0, 1.4) + (dashing ? 0.5 : 0);
     this.capeLift = lerp(this.capeLift, lift, damp(9, dt));
@@ -476,10 +624,6 @@ export class HeroModel {
     // A steady breeze moves the cloth in the portrait
     const breeze = title ? 0.34 + Math.sin(time * 0.9) * 0.12 + Math.sin(time * 2.3) * 0.05 + spin * 0.8 : 0;
     for (const d of this.drapes) d.update(time, dt, this.capeLift + breeze, dt > 0 ? clamp(turned / dt, -14, 14) : 0);
-    actorClock.value = time;
-
-    this.poseArms(p, r, swing * moving);
-    if (title) this.portrait(p.weaponId, r, time);
 
     this.uniforms.uFlash.value = clamp(p.hitFlash / 0.22, 0, 1) * 0.75;
     this.uniforms.uGlow.value = p.guaranteedCritTimer > 0 ? 2.1 + Math.sin(time * 14) * 0.6 : 1 + spin * 1.6;
@@ -491,6 +635,21 @@ export class HeroModel {
       return;
     }
     this.uniforms.uDissolve.value = p.alive ? 0 : clamp(this.uniforms.uDissolve.value + dt * 0.8, 0.05, 1);
+  }
+
+  /** Moves the sculpted figure, which has rigid limbs instead of a skeleton. */
+  private poseRig(p: PlayerState, time: number, title: boolean, speed: number, dashing: boolean): void {
+    const r = this.rig;
+    const swing = Math.sin(this.phase);
+    const moving = clamp(speed / 180, 0, 1);
+    r.legR!.rotation.z = swing * 0.8 * moving;
+    r.legL!.rotation.z = -swing * 0.8 * moving;
+    r.body.position.y = HIP + Math.abs(Math.cos(this.phase)) * 0.05 * moving + Math.sin(time * 2.1) * 0.012;
+    r.body.rotation.set(0, 0, dashing ? -0.75 : -0.16 * moving);
+    r.head!.rotation.y = Math.sin(time * 0.7) * 0.08 - (title ? 0.12 : 0);
+
+    this.poseArms(p, r, swing * moving);
+    if (title) this.portrait(p.weaponId, r, time);
   }
 
   /** Title stance: weight on one leg, chest turned, weapon presented beside the hero. */
@@ -553,6 +712,7 @@ export class HeroModel {
   }
 
   dispose(): void {
+    this.actor?.dispose();
     this.material.dispose();
     this.cloth.dispose();
     this.drapes.forEach((d) => d.dispose());

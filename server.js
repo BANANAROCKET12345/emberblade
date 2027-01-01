@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +28,9 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
 };
 
 const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt']);
@@ -56,12 +60,17 @@ function compress(filePath, encoding, data) {
   return job;
 }
 
+/** Files that keep their name when they change, so browsers have to ask whether their copy is current. */
+const replaceable = (filePath) => filePath.startsWith(path.join(distDir, 'models') + path.sep);
+
 function sendFile(req, res, filePath, isIndex = false) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   const cacheControl = isIndex
     ? 'no-cache, no-store, must-revalidate'
-    : 'public, max-age=31536000, immutable';
+    : replaceable(filePath)
+      ? 'public, no-cache'
+      : 'public, max-age=31536000, immutable';
 
   fs.readFile(filePath, async (err, data) => {
     if (err) {
@@ -74,6 +83,14 @@ function sendFile(req, res, filePath, isIndex = false) {
       'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
     };
+    if (replaceable(filePath)) {
+      headers.ETag = `"${createHash('sha1').update(data).digest('base64url')}"`;
+      if (req.headers['if-none-match']?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === headers.ETag)) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+    }
     let body = data;
     if (COMPRESSIBLE.has(ext)) {
       headers.Vary = 'Accept-Encoding';
@@ -148,6 +165,11 @@ const server = http.createServer((req, res) => {
     }
 
     // SPA fallback to dist/index.html for non-file routes
+    if (replaceable(candidatePath)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
     const indexPath = path.join(distDir, 'index.html');
     sendFile(req, res, indexPath, true);
   });

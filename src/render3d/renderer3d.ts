@@ -8,7 +8,8 @@ import { comboTier } from '../engine/combat';
 import { heroJobs, HeroModel } from './hero';
 import { BloodMoon } from './bloodMoon';
 import { createActorMaterial, PartBuilder } from './parts';
-import { enemyJobs, EnemyModel } from './models';
+import { glbLibrary } from './glbAssets';
+import { ENEMY_MODEL_IDS, enemyJobs, EnemyModel } from './models';
 import { Overlay } from './overlay';
 import { GradeState, PostPipeline, PostQuality } from './post';
 import { clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
@@ -579,6 +580,9 @@ export class Renderer3D implements GameRenderer {
    * on its own threads, so the hero is sculpted in the meantime.
    */
   async warmUp(s: RenderSnapshot, onProgress: (done: number) => void = () => undefined): Promise<void> {
+    // A slow connection must not hold the game back: the sculpted hero starts and the model steps in later
+    await Promise.race([glbLibrary.load('hero'), new Promise((resolve) => setTimeout(resolve, 12_000))]);
+    onProgress(0.5);
     this.enterRoom(s, 'warm-up');
     this.updateCamera({ ...s, phase: 'playing' }, 0);
     this.fx.warmUp();
@@ -602,6 +606,11 @@ export class Renderer3D implements GameRenderer {
     this.scene.add(stand);
     this.bloodMoon!.root.visible = true;
 
+    // With the rigged hero on stage its skinned shaders compile along with the rest
+    if (glbLibrary.get('hero')) {
+      this.syncActors(s, 0);
+      this.echo.setWeapon(s.player.weaponId);
+    }
     this.gl.setRenderTarget(this.post.sceneRT);
     const jobs: Promise<unknown>[] = [];
     for (const see of [true, false]) {
@@ -640,9 +649,29 @@ export class Renderer3D implements GameRenderer {
     this.snapCamera = true;
   }
 
-  /** Sculpts the other weapons, enemies and bosses behind the title screen, one part per frame. */
+  /** Loads the enemy models behind the title screen, then sculpts whoever has none, one part per frame. */
   prepareInBackground(): void {
-    const jobs = [...heroJobs(), ...enemyJobs()];
+    void this.loadEnemies().then(() => this.sculptRest());
+  }
+
+  private async loadEnemies(): Promise<void> {
+    const breathe = () => new Promise((resolve) => window.setTimeout(resolve, 12));
+    for (const id of ENEMY_MODEL_IDS) {
+      const asset = await glbLibrary.load(id);
+      if (this.destroyed) return;
+      if (!asset) continue;
+      // One upload per frame: a whole boss at once would cost a visible hitch
+      for (const texture of glbLibrary.textures(asset)) {
+        await breathe();
+        if (this.destroyed) return;
+        this.gl.initTexture(texture);
+      }
+    }
+  }
+
+  private sculptRest(): void {
+    const has = (id: string) => !!glbLibrary.get(id);
+    const jobs = [...(has('hero') ? [] : heroJobs()), ...enemyJobs(has)];
     const next = (): void => {
       if (this.destroyed) return;
       // Parts that are already cached cost nothing, so keep going until some real time was spent
@@ -713,9 +742,10 @@ export class Renderer3D implements GameRenderer {
     const p = s.player;
     const x = wx(p.x);
     const z = wz(p.y);
-    this.heroLight.position.set(x + 0.3, 2.1, z + 0.9);
+    // Above the head: closer in, it burns the silver hair to a white blob
+    this.heroLight.position.set(x + 0.4, 3.5, z + 1.5);
     this.heroLight.color.set('#ffd9b0');
-    this.heroLight.intensity = p.alive ? 5.5 : 0;
+    this.heroLight.intensity = p.alive ? 9 : 0;
     this.stepDist += Math.hypot(x - this.lastX, z - this.lastZ);
     this.lastX = x;
     this.lastZ = z;
