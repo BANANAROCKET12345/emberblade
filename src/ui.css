@@ -327,6 +327,9 @@
     .hud-build-bar { right: 14px; top: calc(max(12px, env(safe-area-inset-top)) + 56px); max-width: 60vw; }
     .build-badge { width: 32px; height: 32px; font-size: 0.95rem; }
     .combo { right: 16px; top: 19%; }
+    /* Leave room for the first-room checklist and the boss banner, which end 192px down */
+    .combat-hud:has(#hud-onboarding:not([hidden])) .combo,
+    .combat-hud:has(#boss-hud:not([hidden])) .combo { top: calc(204px + env(safe-area-inset-top, 0px)); }
     .combo-num { font-size: 2.6rem; }
     .combo.tier-2 .combo-num { font-size: 3rem; }
     .combo.tier-3 .combo-num { font-size: 3.4rem; }
@@ -359,6 +362,8 @@
 
   /* Phones, sideways */
   @media (max-height: 520px) and (orientation: landscape) {
+    /* The boss bar takes the same spot and already says what the fight is about */
+    .combat-hud:has(#boss-hud:not([hidden])) #hud-goal { visibility: hidden; }
     .vitals { left: max(12px, env(safe-area-inset-left)); top: 10px; width: 210px; }
     .vit-track { height: 18px; }
     .vit-num { font-size: 0.8rem; }

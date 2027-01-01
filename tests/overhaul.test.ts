@@ -283,6 +283,33 @@ describe('production server', () => {
     }
   });
 
+  it('serves models with their own type, revalidates them and never answers with the page', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ember-server-'));
+    fs.mkdirSync(path.join(root, 'dist', 'models'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'dist', 'index.html'), '<!doctype html>');
+    fs.writeFileSync(path.join(root, 'dist', 'models', 'hero.glb'), 'glTF-one');
+    fs.copyFileSync(path.resolve('server.js'), path.join(root, 'server.mjs'));
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const child = spawn(process.execPath, [path.join(root, 'server.mjs')], { env: { ...process.env, PORT: String(port) } });
+    try {
+      await new Promise<void>((res) => child.stdout.once('data', () => res()));
+      const url = `http://127.0.0.1:${port}/models/`;
+      const first = await fetch(`${url}hero.glb`);
+      expect(first.headers.get('content-type')).toBe('model/gltf-binary');
+      expect(first.headers.get('cache-control')).toBe('public, no-cache');
+      expect(await first.text()).toBe('glTF-one');
+      const tag = first.headers.get('etag')!;
+      expect((await fetch(`${url}hero.glb`, { headers: { 'If-None-Match': tag } })).status).toBe(304);
+      fs.writeFileSync(path.join(root, 'dist', 'models', 'hero.glb'), 'glTF-two');
+      const swapped = await fetch(`${url}hero.glb`, { headers: { 'If-None-Match': tag } });
+      expect([swapped.status, await swapped.text()]).toEqual([200, 'glTF-two']);
+      expect((await fetch(`${url}missing.glb`)).status).toBe(404);
+    } finally {
+      child.kill();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('answers a malformed request path with 400 and keeps running', async () => {
     const port = 20000 + Math.floor(Math.random() * 20000);
     const child = spawn(process.execPath, [path.resolve('server.js')], { env: { ...process.env, PORT: String(port) } });
