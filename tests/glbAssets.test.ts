@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { boneRole, findBones, detectFacing, fitModel, GlbActor, GlbLibrary, matchClips, ModelEntry, parseManifest, prepareAsset, retargetClip, strikeWindow } from '../src/render3d/glbAssets';
+import { atMotion, boneRole, findBones, detectFacing, fitModel, GlbActor, GlbLibrary, glbLibrary, matchClips, measureMotion, ModelEntry, motionAt, parseManifest, prepareAsset, reachToClip, retargetClip, strikeWindow } from '../src/render3d/glbAssets';
+import { HeroModel } from '../src/render3d/hero';
 import { ENEMY_MODEL_IDS, enemyJobs } from '../src/render3d/models';
 import { createActorMaterial } from '../src/render3d/parts';
+import type { PlayerState } from '../src/types';
 
 const DIR = path.resolve('public/models');
 const manifest = parseManifest(JSON.parse(fs.readFileSync(path.join(DIR, 'manifest.json'), 'utf8')));
@@ -211,6 +213,95 @@ describe('animation', () => {
     const actor = new GlbActor(prepareAsset('x', entry(), scene, [], null), createActorMaterial().uniforms);
     expect(actor.hold('handR', new THREE.Object3D())).toBe(false);
     expect(() => { actor.play('upper', actor.clip('idle')); actor.step(0.1); actor.steer(1); }).not.toThrow();
+  });
+});
+
+describe('smooth motion', () => {
+  const FRAME = 1 / 60;
+  const UP = new THREE.Vector3(0, 1, 0);
+  /** Every joint sways a little, so a frozen clip is easy to tell from a playing one. */
+  const sway = (rig: THREE.Object3D, name: string, size = 0.1) => {
+    const chest = findBones(rig).chest!;
+    const turns = [0, size, 0].flatMap((a) => chest.quaternion.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, a)).toArray());
+    return new THREE.AnimationClip(name, 1, [new THREE.QuaternionKeyframeTrack(`${chest.name}.quaternion`, [0, 0.5, 1], turns)]);
+  };
+  const asset = () => {
+    const source = humanoid(unreal);
+    const clips = [sway(source, 'Idle'), sway(source, 'Run', 0.2), swingClip(source, 'Attack_A'), swingClip(source, 'Attack_B')];
+    return prepareAsset('hero', entry({ clips: { attack: ['Attack_A', 'Attack_B'] } }), humanoid(mixamo), [], { scene: source, clips });
+  };
+
+  it('melts a captured pose into the next move instead of jumping', () => {
+    const jump = (capture: boolean) => {
+      const a = new GlbActor(asset(), createActorMaterial().uniforms);
+      const arm = a.bones.upperArmR!, last = new THREE.Quaternion();
+      const frame = (at: number, rate = 14) => {
+        a.play('upper', a.clip('attack'), { at });
+        a.step(FRAME, rate);
+        a.turn('neck', UP, 0.2);
+        a.settle(FRAME);
+        const moved = THREE.MathUtils.radToDeg(arm.quaternion.angleTo(last));
+        last.copy(arm.quaternion);
+        return moved;
+      };
+      for (let i = 0; i < 5; i++) frame(0.9);
+      if (capture) a.capture(0.1, true);
+      const steps = Array.from({ length: 12 }, () => frame(0.1));
+      a.dispose();
+      return steps;
+    };
+    expect(jump(false)[0]).toBeGreaterThan(80); // The same clip thrown back to its start
+    const soft = jump(true);
+    expect(Math.max(...soft)).toBeLessThan(30);
+    expect(soft.reduce((x, y) => x + y)).toBeCloseTo(90, 0);
+    expect(soft[11]).toBeLessThan(0.01);
+  });
+
+  it('measures a clip by how far it turns', () => {
+    const rig = humanoid(unreal), clip = swingClip(rig, 'Slash'), rest = findBones(rig).upperArmR!.quaternion.clone();
+    const motion = measureMotion(rig, clip);
+    expect(findBones(rig).upperArmR!.quaternion.angleTo(rest)).toBeLessThan(1e-6);
+    expect(motionAt(motion, 0.35)).toBeLessThan(15);
+    expect(motionAt(motion, 1)).toBeGreaterThan(90);
+    for (const at of [0.1, 0.45, 0.55, 0.9]) expect(atMotion(motion, motionAt(motion, at))).toBeCloseTo(at, 3);
+    const c = { motion, strike: [0.4, 0.6] as [number, number] };
+    expect([0, 0.5].map((r) => reachToClip(c, r, 30, 30))).toEqual([expect.closeTo(0.4, 2), expect.closeTo(0.5, 1)]);
+    // This clip ends with its cut, so a part of the cut is kept back for the follow-through
+    expect(reachToClip(c, 1, 30, 30)).toBeGreaterThan(0.55);
+    expect(reachToClip(c, 1, 30, 30)).toBeLessThan(0.6);
+    expect(reachToClip(c, 2, 30, 30)).toBeGreaterThan(0.6);
+    expect(reachToClip(c, -1, 999, 30)).toBeCloseTo(0);
+    expect(reachToClip(c, 2, 30, 999)).toBeCloseTo(1);
+  });
+
+  it('keeps the hero breathing on the title screen and glides between weapons', () => {
+    const made = asset();
+    const get = vi.spyOn(glbLibrary, 'get').mockImplementation((id) => (id === 'hero' ? made : null));
+    const hero = new HeroModel();
+    const p = {
+      x: 480, y: 300, vx: 0, vy: 0, aimAngle: 0, weaponId: 'katana', attackState: 'idle', attackTimer: 0, attackDuration: 1, comboIndex: 0,
+      dashTimer: 0, dashDirX: 1, dashDirY: 0, burrowState: 'none', burrowTimer: 0, hitFlash: 0, guaranteedCritTimer: 0, alive: true,
+    } as unknown as PlayerState;
+    const play = vi.spyOn(GlbActor.prototype, 'play');
+    const q = new THREE.Quaternion(), last = new THREE.Quaternion();
+    let chest: THREE.Object3D | undefined;
+    const frame = (i: number) => {
+      hero.update(p, i * FRAME, FRAME, true);
+      chest ??= findBones(hero.root).chest;
+      const moved = chest!.getWorldQuaternion(q).angleTo(last);
+      last.copy(q);
+      return moved;
+    };
+    for (let i = 0; i < 90; i++) frame(i);
+    const calm = Array.from({ length: 60 }, (_, i) => frame(90 + i));
+    expect(calm.filter((m) => m > 1e-4).length).toBeGreaterThan(50);
+    expect(play.mock.calls.length).toBeGreaterThan(0);
+    expect(play.mock.calls.every(([, , o]) => o?.at === undefined && (o?.speed ?? 1) > 0)).toBe(true);
+    p.weaponId = 'daggers';
+    const swap = Array.from({ length: 60 }, (_, i) => frame(150 + i));
+    expect(Math.max(...swap)).toBeLessThan(0.35);
+    play.mockRestore();
+    get.mockRestore();
   });
 });
 

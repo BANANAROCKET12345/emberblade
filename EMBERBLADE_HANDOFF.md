@@ -57,6 +57,18 @@
 代码：`glbAssets.ts` 负责清单、归一化、骨骼和动作匹配、动作转接、材质效果；`hero.ts` 和 `models.ts` 的 `drive` 决定播哪个动作；
 `modelFiles.ts` 让下载和主脚本同时开始。上半身和下半身分两层播放，所以能边跑边砍。单文件版（`build:single`）从磁盘打开时读不到模型，会用雕刻版本。
 
+## 动作流畅度
+
+逻辑层的速度和招式是瞬间切换的，惯性和过渡都在渲染层补上，不影响判定和手感延迟。
+
+- `motion.ts`（不依赖 Three.js）：`Gait` 管走跑、倒跑滞回和腿部朝向，`Balance` 管前倾、急停回弹和压弯，`swing` 是蓄力 → 挥斩 → 随势的曲线。
+- `GlbActor.capture(秒数)`：切招时记下当前姿态，再融进新动作。新增招式要在 `play` 之前调用，否则会跳帧。
+- 每帧的调用顺序固定为 `capture` → `play` → `step` → `wear` / `steer` / `turn` → `settle`。`settle` 必须最后调用。
+- 攻击动作按“身体转过的角度”播放（`measureMotion`、`reachToClip`），不按时间播放，所以换成别的动作也不会在一两帧里甩完。
+- 标题页循环播放 `Idle`，三把武器的姿势是叠加上去的偏转，在 `hero.ts` 的 `PORTRAITS` 里改。
+
+常调的参数：`drive` 里的 `rate`（动作切换快慢）、`capture` 的秒数、`motion.ts` 顶部的倒跑角度。
+
 ## 代码雕刻的角色
 
 `sculpt.ts` 是雕刻工具（`sculpt` 融合形体、`lock` 发束/甲片/角、`skirt` 衣摆），`hero.ts` 是主角和披风，

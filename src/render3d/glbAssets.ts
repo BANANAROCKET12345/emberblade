@@ -4,7 +4,8 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { fetchModelFile, modelsReachable, releaseModelFile } from './modelFiles';
 import { ActorUniforms, actorClock, NOISE_GLSL } from './parts';
-import { clamp } from './space';
+import { smooth } from './motion';
+import { clamp, damp } from './space';
 
 // ---------------------------------------------------------------- Manifest
 
@@ -307,6 +308,67 @@ export function strikeWindow(root: THREE.Object3D, clip: THREE.AnimationClip, ha
   return [clamp(lo / N, 0.04, 0.8), clamp((hi + 1) / N, 0.12, 0.96)];
 }
 
+const MOTION_STEPS = 48;
+
+/**
+ * How far the body has turned by each point of a clip, in degrees of its fastest joint. Recorded
+ * swings rest, whip round within a few frames and rest again; played by this measure instead of by
+ * time, the game's own curves decide how fast the blade travels.
+ */
+export function measureMotion(root: THREE.Object3D, clip: THREE.AnimationClip): Float32Array {
+  const bones = Object.values(findBones(root));
+  const saved: Array<[THREE.Object3D, THREE.Quaternion, THREE.Vector3]> = [];
+  root.traverse((o) => saved.push([o, o.quaternion.clone(), o.position.clone()]));
+  const mixer = new THREE.AnimationMixer(root);
+  mixer.clipAction(clip).play();
+  const total = new Float32Array(MOTION_STEPS + 1);
+  const last = bones.map(() => new THREE.Quaternion()), q = new THREE.Quaternion();
+  for (let i = 0; i <= MOTION_STEPS; i++) {
+    mixer.setTime((clip.duration * i * 0.9999) / MOTION_STEPS);
+    root.updateMatrixWorld(true);
+    let most = 0;
+    bones.forEach((b, j) => {
+      b.getWorldQuaternion(q);
+      if (i) most = Math.max(most, last[j].angleTo(q));
+      last[j].copy(q);
+    });
+    // The small constant keeps time flowing through a clip that stands still
+    if (i) total[i] = total[i - 1] + (most * 180) / Math.PI + 0.5;
+  }
+  mixer.stopAllAction();
+  mixer.uncacheRoot(root);
+  for (const [o, oq, p] of saved) { o.quaternion.copy(oq); o.position.copy(p); }
+  root.updateMatrixWorld(true);
+  return total;
+}
+
+/** Degrees turned by a fraction of the clip. */
+export function motionAt(motion: Float32Array, at: number): number {
+  const x = clamp(at, 0, 1) * MOTION_STEPS, i = Math.min(MOTION_STEPS - 1, Math.floor(x));
+  return motion[i] + (motion[i + 1] - motion[i]) * (x - i);
+}
+
+/** Fraction of the clip by which the body has turned that many degrees. */
+export function atMotion(motion: Float32Array, degrees: number): number {
+  let i = 0;
+  while (i < MOTION_STEPS - 1 && motion[i + 1] < degrees) i++;
+  return clamp((i + (degrees - motion[i]) / (motion[i + 1] - motion[i])) / MOTION_STEPS, 0, 1);
+}
+
+/**
+ * Fraction of an attack clip for a swing's `reach`: -1 to 0 coils up, 0 to 1 cuts, 1 to 2 follows
+ * through. `lead` and `follow` cap the degrees spent before and after the cut.
+ */
+export function reachToClip(clip: Pick<ActorClip, 'strike' | 'motion'>, reach: number, lead: number, follow: number): number {
+  const { motion, strike } = clip;
+  const from = motionAt(motion, strike[0]), end = motion[MOTION_STEPS];
+  // Some clips end with the cut; its last stretch then serves as the follow-through
+  const to = Math.min(motionAt(motion, strike[1]), Math.max(from, end - Math.min(follow, (end - from) * 0.2)));
+  if (reach < 0) return atMotion(motion, from + reach * Math.min(lead, from));
+  if (reach <= 1) return atMotion(motion, from + (to - from) * reach);
+  return atMotion(motion, to + (reach - 1) * Math.min(follow, end - to));
+}
+
 // ---------------------------------------------------------------- Fitting
 
 export interface Fit { scale: number; offset: THREE.Vector3; yaw: number }
@@ -397,7 +459,7 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms, size: number,
 
 // ---------------------------------------------------------------- Library
 
-interface ActorClip { upper: THREE.AnimationClip; lower: THREE.AnimationClip; duration: number; strike: [number, number] }
+export interface ActorClip { upper: THREE.AnimationClip; lower: THREE.AnimationClip; duration: number; strike: [number, number]; motion: Float32Array }
 
 export interface ActorAsset {
   id: string;
@@ -452,7 +514,7 @@ export function prepareAsset(id: string, entry: ModelEntry, scene: THREE.Object3
   const make = (clip: THREE.AnimationClip): ActorClip => {
     const still = stayInPlace(clip);
     const [upper, lower] = splitClip(still);
-    return { upper, lower, duration: Math.max(0.05, clip.duration), strike: strikeWindow(scene, still, bones.handR) };
+    return { upper, lower, duration: Math.max(0.05, clip.duration), strike: strikeWindow(scene, still, bones.handR), motion: measureMotion(scene, still) };
   };
   const named = (name: string): ActorClip | undefined => {
     if (!cache.has(name)) {
@@ -559,6 +621,17 @@ export const glbLibrary = new GlbLibrary();
 
 interface Layer { action: THREE.AnimationAction; weight: number; goal: number; on: boolean }
 const UP = new THREE.Vector3(0, 1, 0);
+const NONE = new THREE.Quaternion();
+const Q = new THREE.Quaternion();
+
+/** Local rotation of every bone, plus where the hips are. No clip moves any other bone. */
+interface Pose { turns: THREE.Quaternion[]; hips: THREE.Vector3 }
+
+/** Values of a clip's tracks at one moment, by track name. */
+function sampleClip(clip: ActorClip, at: number): Map<string, ArrayLike<number>> {
+  const time = clamp(at, 0, 0.999) * clip.duration;
+  return new Map([...clip.upper.tracks, ...clip.lower.tracks].map((t) => [t.name, (t as unknown as { createInterpolant(): THREE.Interpolant }).createInterpolant().evaluate(time) as ArrayLike<number>]));
+}
 
 /** One placed copy of a model. Upper and lower body run on separate layers, so the legs keep running through a swing. */
 export class GlbActor {
@@ -570,7 +643,19 @@ export class GlbActor {
   private readonly materials: THREE.Material[] = [];
   private readonly model: THREE.Object3D;
   private readonly rest: Map<BoneRole, Rest>;
-  private readonly turned = new Map<THREE.Object3D, THREE.Quaternion>();
+  private readonly joints: THREE.Object3D[] = [];
+  /** What the clips alone produced, what ended up on screen, and what is left of an older pose. */
+  private readonly mixed: Pose;
+  private readonly shown: Pose;
+  private readonly residue: Pose;
+  private readonly stance: Pose;
+  private readonly stances = new Map<string, Pose>();
+  private inStance = false;
+  private blendSpan = 0;
+  private blendLeft = 0;
+  private captured = false;
+  private posed = false;
+  private cut = false;
   private readonly bindHand = new Map<'handL' | 'handR', THREE.Matrix4>();
 
   constructor(readonly asset: ActorAsset, readonly uniforms: ActorUniforms) {
@@ -603,6 +688,23 @@ export class GlbActor {
       if (this.bones[side]) this.bindHand.set(side, this.root.matrixWorld.clone().invert().multiply(this.bones[side]!.matrixWorld));
     }
     this.mixer = new THREE.AnimationMixer(this.model);
+    this.model.traverse((o) => void ((o as THREE.Bone).isBone && this.joints.push(o)));
+    [this.mixed, this.shown, this.residue, this.stance] = [0, 1, 2, 3].map(() => this.blankPose());
+    this.save(this.mixed);
+  }
+
+  private blankPose(): Pose {
+    return { turns: this.joints.map(() => new THREE.Quaternion()), hips: new THREE.Vector3() };
+  }
+
+  private save(pose: Pose): void {
+    this.joints.forEach((b, i) => pose.turns[i].copy(b.quaternion));
+    if (this.bones.hips) pose.hips.copy(this.bones.hips.position);
+  }
+
+  private restore(pose: Pose): void {
+    this.joints.forEach((b, i) => b.quaternion.copy(pose.turns[i]));
+    this.bones.hips?.position.copy(pose.hips);
   }
 
   get height(): number {
@@ -663,15 +765,22 @@ export class GlbActor {
     return l;
   }
 
-  /** Fades to a clip. `at` scrubs it to a fraction; without it the clip plays at `speed`. */
-  play(part: 'upper' | 'lower', clip: ActorClip | undefined, o: { speed?: number; at?: number } = {}): void {
-    if (!clip) return;
+  /**
+   * Fades to a clip. `at` scrubs it to a fraction; without it the clip plays at `speed`. A `weight`
+   * below 1 lays it over whatever was asked for earlier in the same frame.
+   */
+  play(part: 'upper' | 'lower', clip: ActorClip | undefined, o: { speed?: number; at?: number; weight?: number } = {}): void {
+    const weight = clamp(o.weight ?? 1, 0, 1);
+    if (!clip || weight < 0.001) return;
     const l = this.layer(part, clip);
-    for (const other of this.layers[part].values()) other.goal = 0;
-    l.goal = 1;
+    for (const other of this.layers[part].values()) other.goal *= 1 - weight;
+    l.goal += weight;
     if (!l.on) {
       l.action.reset().play();
       l.on = true;
+      // Join the other half of the body in step, or the arms would swing against the legs
+      const twin = this.layers[part === 'upper' ? 'lower' : 'upper'].get(clip);
+      if (twin?.on) l.action.time = twin.action.time;
     }
     l.action.timeScale = o.at === undefined ? (o.speed ?? 1) : 0;
     if (o.at !== undefined) l.action.time = clamp(o.at, 0, 0.999) * clip.duration;
@@ -679,7 +788,8 @@ export class GlbActor {
 
   /** Blends and poses. `rate` is how fast a new clip takes over; 0 `dt` holds the pose. */
   step(dt: number, rate = 14): void {
-    const k = dt > 0 ? 1 - Math.exp(-rate * dt) : 0;
+    const k = this.cut ? 1 : damp(rate, dt);
+    this.cut = false;
     for (const map of Object.values(this.layers)) {
       // The very first clip has nothing to blend from
       const first = [...map.values()].every((l) => l.weight === 0);
@@ -697,10 +807,76 @@ export class GlbActor {
         }
       }
     }
-    // The mixer skips bones whose value has not changed, so last frame's extra turns are undone by hand
-    for (const [bone, q] of this.turned) bone.quaternion.copy(q);
-    this.turned.clear();
+    // The mixer skips bones whose value has not changed, so everything added on top is undone by hand
+    this.restore(this.mixed);
     this.mixer.update(dt);
+    this.save(this.mixed);
+  }
+
+  /**
+   * Remembers the pose on screen and lets it melt into the new one over `seconds`. Call it before
+   * `play` whenever a move starts. `cut` drops the old clips at once, since this blend covers for them.
+   */
+  capture(seconds: number, cut = false): void {
+    if (!this.posed) return;
+    this.blendSpan = this.blendLeft = seconds;
+    this.captured = true;
+    this.cut ||= cut;
+  }
+
+  /** Last call of a frame, after every `turn`: blends the captured pose in and notes the result. */
+  settle(dt: number): void {
+    const hips = this.bones.hips;
+    if (this.captured) {
+      this.captured = false;
+      // Kept as a difference, so the new move already plays underneath while the old pose fades
+      this.joints.forEach((b, i) => this.residue.turns[i].copy(this.shown.turns[i]).multiply(Q.copy(b.quaternion).invert()));
+      if (hips) this.residue.hips.subVectors(this.shown.hips, hips.position);
+    }
+    if (this.blendLeft > 0) {
+      this.blendLeft = Math.max(0, this.blendLeft - dt);
+      const w = smooth(this.blendLeft / this.blendSpan);
+      this.joints.forEach((b, i) => b.quaternion.premultiply(Q.slerpQuaternions(NONE, this.residue.turns[i], w)));
+      hips?.position.addScaledVector(this.residue.hips, w);
+    }
+    this.save(this.shown);
+    this.posed = true;
+  }
+
+  /**
+   * Holds the body in a frame of `clip` while the `base` clip keeps breathing underneath: every joint
+   * carries the difference between the two. Changing or dropping (`null`) the stance glides.
+   */
+  wear(clip: ActorClip | null, at: number, base: ActorClip | undefined, rate: number, dt: number): void {
+    if (!clip && !this.inStance) return;
+    const goal = clip && this.stanceOf(clip, at, base);
+    const k = goal && !this.inStance ? 1 : damp(rate, dt);
+    this.inStance = !!goal;
+    this.joints.forEach((b, i) => {
+      const s = this.stance.turns[i].slerp(goal ? goal.turns[i] : NONE, k);
+      b.quaternion.multiply(s);
+      this.inStance ||= Math.abs(s.w) < 0.99999;
+    });
+    if (goal) this.stance.hips.lerp(goal.hips, k);
+    else this.stance.hips.multiplyScalar(1 - k);
+    this.bones.hips?.position.add(this.stance.hips);
+  }
+
+  private stanceOf(clip: ActorClip, at: number, base: ActorClip | undefined): Pose {
+    const key = `${clip.upper.name}@${at}`;
+    let pose = this.stances.get(key);
+    if (!pose) {
+      pose = this.blankPose();
+      const to = sampleClip(clip, at), from = base ? sampleClip(base, 0) : to;
+      this.joints.forEach((b, i) => {
+        const name = `${b.name}.quaternion`, a = from.get(name), z = to.get(name);
+        if (a && z) pose!.turns[i].fromArray(a as number[]).invert().multiply(Q.fromArray(z as number[])).normalize();
+      });
+      const name = `${this.bones.hips?.name}.position`, a = from.get(name), z = to.get(name);
+      if (a && z) pose.hips.set(z[0] - a[0], z[1] - a[1], z[2] - a[2]);
+      this.stances.set(key, pose);
+    }
+    return pose;
   }
 
   /** Turns a bone about an axis given in the actor's own space (x front, y up, z right). */
@@ -710,7 +886,6 @@ export class GlbActor {
     const q = new THREE.Quaternion();
     for (let o: THREE.Object3D | null = bone.parent; o && o !== this.root; o = o.parent) q.premultiply(o.quaternion);
     const spin = new THREE.Quaternion().setFromAxisAngle(axis, angle);
-    if (!this.turned.has(bone)) this.turned.set(bone, bone.quaternion.clone());
     bone.quaternion.premultiply(q.clone().invert().multiply(spin).multiply(q));
   }
 
