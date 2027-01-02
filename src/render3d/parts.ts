@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mulberry } from './space';
 
 /** PBR parameters for one primitive inside a merged part. */
 export interface Surface {
@@ -88,11 +89,43 @@ export interface ActorUniforms {
   uInfuse: { value: THREE.Vector4 };
 }
 
+/**
+ * One slice of random values per integer height: green holds the red channel shifted by
+ * (37, 17), so a single filtered read returns a cell on two neighbouring slices at once.
+ */
+function bakeActorNoise(): THREE.DataTexture {
+  const size = 256;
+  const rnd = mulberry(4177);
+  const red = new Uint8Array(size * size);
+  for (let i = 0; i < red.length; i++) red[i] = rnd() * 256;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const o = (y * size + x) * 4;
+      data[o] = red[y * size + x];
+      data[o + 1] = red[((y + 17) & 255) * size + ((x + 37) & 255)];
+      data[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Shared by every material that includes NOISE_GLSL, as `uNoise3`. */
+export const actorNoise = { value: bakeActorNoise() };
+
+/**
+ * Smooth 3D noise from one texture read. Computing it from hashes cost eight of them per call and
+ * made these shaders about twice as slow to compile, which the first load had to wait for.
+ */
 export const NOISE_GLSL = /* glsl */ `
-float eh(vec3 p){ p = fract(p*0.3183099+.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+uniform sampler2D uNoise3;
 float en(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
-  return mix(mix(mix(eh(i),eh(i+vec3(1,0,0)),f.x),mix(eh(i+vec3(0,1,0)),eh(i+vec3(1,1,0)),f.x),f.y),
-             mix(mix(eh(i+vec3(0,0,1)),eh(i+vec3(1,0,1)),f.x),mix(eh(i+vec3(0,1,1)),eh(i+vec3(1,1,1)),f.x),f.y),f.z); }
+  vec2 rg = textureLod(uNoise3, (i.xy + vec2(37.0,17.0)*i.z + f.xy + 0.5)/256.0, 0.0).rg;
+  return mix(rg.r, rg.g, f.z); }
 `;
 
 /** Gold blood-moon crest, border lines and rays woven into the cape. */
@@ -143,7 +176,7 @@ export function createActorMaterial(rim: THREE.ColorRepresentation = '#5a6f86', 
     side: opt.cloth ? THREE.DoubleSide : THREE.FrontSide,
   });
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms, { uTime: actorClock });
+    Object.assign(shader.uniforms, uniforms, { uTime: actorClock, uNoise3: actorNoise });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\nattribute vec4 aMre; varying vec4 vMre; varying vec3 vObj;${opt.cloth ? ' attribute vec2 aCloth; varying vec2 vCloth;' : ''}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\nvMre = aMre; vObj = position;${opt.cloth ? ' vCloth = aCloth;' : ''}`);

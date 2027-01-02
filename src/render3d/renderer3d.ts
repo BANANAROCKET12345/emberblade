@@ -14,6 +14,7 @@ import { ENEMY_MODEL_IDS, enemyJobs, EnemyModel } from './models';
 import { Overlay } from './overlay';
 import { GradeState, PostPipeline, PostQuality } from './post';
 import { frameArena } from './framing';
+import { EarlyGl, GL_ATTRIBUTES, STONE_SIZE } from './early';
 import { AIM_HEIGHT, clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
 
 type Tier = Exclude<QualityPreset, 'auto'>;
@@ -28,9 +29,9 @@ interface TierDef extends PostQuality {
 }
 
 const TIERS: Record<Tier, TierDef> = {
-  high: { maxDpr: 1.5, samples: 4, bloom: true, dofTaps: 28, shaftSteps: 18, shaftOcclusion: true, shadow: 2048, lights: 6, reflection: 0.6, texture: 1024, particles: 1100 },
-  medium: { maxDpr: 1.15, samples: 4, bloom: true, dofTaps: 14, shaftSteps: 10, shaftOcclusion: true, shadow: 1024, lights: 4, reflection: 0.4, texture: 512, particles: 700 },
-  low: { maxDpr: 0.8, samples: 0, bloom: true, dofTaps: 0, shaftSteps: 6, shaftOcclusion: false, shadow: 1024, lights: 2, reflection: 0, texture: 512, particles: 350 },
+  high: { maxDpr: 1.5, samples: 4, bloom: true, dofTaps: 28, shaftSteps: 18, shaftOcclusion: true, shadow: 2048, lights: 6, reflection: 0.6, texture: STONE_SIZE.high, particles: 1100 },
+  medium: { maxDpr: 1.15, samples: 4, bloom: true, dofTaps: 14, shaftSteps: 10, shaftOcclusion: true, shadow: 1024, lights: 4, reflection: 0.4, texture: STONE_SIZE.medium, particles: 700 },
+  low: { maxDpr: 0.8, samples: 0, bloom: true, dofTaps: 0, shaftSteps: 6, shaftOcclusion: false, shadow: 1024, lights: 2, reflection: 0, texture: STONE_SIZE.low, particles: 350 },
 };
 
 const ELEMENT_COLORS: Record<ElementId, string> = { ember: PALETTE.ember, volt: PALETTE.volt, frost: PALETTE.frost, blood: PALETTE.crimsonBright };
@@ -45,11 +46,18 @@ function isSoftwareGl(gl: WebGLRenderingContext | WebGL2RenderingContext): boole
   return /swiftshader|llvmpipe|softpipe|basic render/i.test(name);
 }
 
+/** Starts unpacking the hero's model; the renderer's warm-up waits on the same job. */
+export function preloadHero(): void {
+  void glbLibrary.load('hero');
+}
+
 export interface Renderer3DOptions {
   settings: GameSettings;
   mobile: boolean;
   /** Run even on a software rasteriser. */
   force?: boolean;
+  /** A context opened while the renderer was still downloading. */
+  gl?: EarlyGl | null;
   onLost: () => void;
 }
 
@@ -135,10 +143,10 @@ export class Renderer3D implements GameRenderer {
     this.mobile = options.mobile;
     this.calmMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
-    this.glCanvas = document.createElement('canvas');
+    this.glCanvas = options.gl?.canvas ?? document.createElement('canvas');
     this.glCanvas.className = 'gl-canvas';
     this.glCanvas.setAttribute('aria-hidden', 'true');
-    this.gl = new THREE.WebGLRenderer({ canvas: this.glCanvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+    this.gl = new THREE.WebGLRenderer({ canvas: this.glCanvas, context: options.gl?.context, ...GL_ATTRIBUTES });
     if (!options.force && isSoftwareGl(this.gl.getContext())) {
       this.gl.dispose();
       throw new Error('Software WebGL: using the 2D renderer');

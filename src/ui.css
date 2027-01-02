@@ -89,6 +89,15 @@
   .btn-gold.confirming, .btn.confirming { background: #6b0d1c; color: var(--gilt-bright); box-shadow: none; }
   .btn-ghost { background: transparent; border-color: transparent; box-shadow: none; color: var(--ivory-muted); }
   .btn-hero { min-height: 54px; padding: 0 34px; font-size: 1.2rem; }
+  /* While the 3D stage is still being built the run buttons carry its progress along their lower edge */
+  :root:is([data-stage='loading'], [data-stage='queued']) :is(#btn-start-run, #btn-continue-run) { position: relative; overflow: hidden; }
+  :root:is([data-stage='loading'], [data-stage='queued']) :is(#btn-start-run, #btn-continue-run)::after {
+    content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+    background: linear-gradient(90deg, #ff8a3d, #ffe3a6); transform-origin: left;
+    transform: scaleX(var(--stage-progress, 0.08)); transition: transform 0.5s ease-out;
+  }
+  :root[data-stage='queued'] :is(#btn-start-run, #btn-continue-run) { animation: stage-wait 0.9s ease-in-out infinite alternate; }
+  @keyframes stage-wait { to { filter: brightness(1.25); } }
   .price { display: inline-flex; align-items: center; gap: 4px; color: var(--gilt-bright); }
   .btn-gold .price { color: inherit; }
   .ash-count { background: none; padding: 0; font-size: 1em; }
