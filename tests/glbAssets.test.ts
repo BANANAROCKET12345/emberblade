@@ -79,6 +79,16 @@ describe('model manifest', () => {
     for (const junk of [null, 7, 'x', [], { characters: [] }]) expect(parseManifest(junk)).toEqual({ animations: null, characters: {} });
   });
 
+  it('turns cel shading on only when asked and gives it an ink outline', () => {
+    expect(entry()).toMatchObject({ toon: false, outline: 0 });
+    expect(entry({ toon: 'yes' })).toMatchObject({ toon: false, outline: 0 });
+    expect(entry({ toon: true })).toMatchObject({ toon: true, outline: 0.011 });
+    expect(entry({ toon: true, outline: 0 })).toMatchObject({ toon: true, outline: 0 });
+    expect(entry({ toon: true, outline: 9 }).outline).toBe(0.08);
+    expect(entry({ outline: 0.02 })).toMatchObject({ toon: false, outline: 0.02 });
+    expect(Object.values(manifest.characters).every((c) => c.toon && c.outline > 0)).toBe(true);
+  });
+
   it('ships every file it names, within the size limit and with a licence note', () => {
     const files = [manifest.animations!, ...Object.values(manifest.characters).map((c) => c.file)];
     for (const f of files) {

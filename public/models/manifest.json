@@ -2,16 +2,16 @@
   "version": 1,
   "animations": "humanoid-anims.glb",
   "characters": {
-    "hero": { "file": "hero.glb", "height": 1.95, "clips": { "idle": "Idle_Armed", "run": "Run", "attack": ["Attack_A", "Attack_B", "Attack_C"], "dash": "Dash" } },
-    "iron_reaper": { "file": "boss_iron_reaper.glb", "height": 2.7, "clips": { "idle": "Idle_Armed", "run": "Walk", "attack": ["Attack_Heavy"] } },
-    "storm_twins_0": { "file": "boss_storm_twins.glb", "height": 2.2, "clips": { "idle": "Idle_Armed", "run": "Run", "attack": ["Attack_A", "Attack_B"] } },
-    "storm_twins_1": { "file": "boss_storm_twins.glb", "height": 2.2, "tint": "#b9cdf2", "glow": "#7fb4ff", "clips": { "idle": "Idle_Armed", "run": "Run", "attack": ["Attack_B", "Attack_A"] } },
-    "crimson_sovereign": { "file": "boss_crimson_sovereign.glb", "height": 2.5, "clips": { "idle": "Idle", "run": "Walk", "attack": ["Cast", "Attack_A"] } },
-    "thrall": { "file": "thrall.glb", "height": 1.72, "clips": { "idle": "Idle_Ghoul", "run": "Walk_Ghoul", "attack": ["Attack_Scratch"] } },
-    "acolyte": { "file": "acolyte.glb", "height": 1.78, "clips": { "idle": "Idle", "run": "Idle", "attack": ["Cast"] } },
-    "wraith": { "file": "wraith.glb", "height": 1.85, "tint": "#b4d6cf", "clips": { "idle": "Idle_Armed", "run": "Sprint", "attack": ["Attack_B"] } },
-    "bomber": { "file": "bomber.glb", "height": 1.72, "clips": { "idle": "Idle", "run": "Run", "attack": ["Attack_Throw"] } },
-    "warden": { "file": "warden.glb", "height": 1.95, "clips": { "idle": "Idle_Shield", "run": "Walk", "attack": ["Attack_A"] } },
-    "crusher": { "file": "crusher.glb", "height": 2.2, "tint": "#a9bab6", "clips": { "idle": "Idle", "run": "Walk", "attack": ["Attack_Heavy"] } }
+    "hero": { "file": "hero.glb", "toon": true, "height": 1.95, "clips": { "idle": "Idle_Armed", "run": "Run", "attack": ["Attack_A", "Attack_B", "Attack_C"], "dash": "Dash" } },
+    "iron_reaper": { "file": "boss_iron_reaper.glb", "toon": true, "height": 2.7, "clips": { "idle": "Idle_Armed", "run": "Walk", "attack": ["Attack_Heavy"] } },
+    "storm_twins_0": { "file": "boss_storm_twins.glb", "toon": true, "height": 2.2, "clips": { "idle": "Idle_Armed", "run": "Run", "attack": ["Attack_A", "Attack_B"] } },
+    "storm_twins_1": { "file": "boss_storm_twins.glb", "toon": true, "height": 2.2, "tint": "#b9cdf2", "glow": "#7fb4ff", "clips": { "idle": "Idle_Armed", "run": "Run", "attack": ["Attack_B", "Attack_A"] } },
+    "crimson_sovereign": { "file": "boss_crimson_sovereign.glb", "toon": true, "height": 2.5, "clips": { "idle": "Idle", "run": "Walk", "attack": ["Cast", "Attack_A"] } },
+    "thrall": { "file": "thrall.glb", "toon": true, "height": 1.72, "clips": { "idle": "Idle_Ghoul", "run": "Walk_Ghoul", "attack": ["Attack_Scratch"] } },
+    "acolyte": { "file": "acolyte.glb", "toon": true, "height": 1.78, "clips": { "idle": "Idle", "run": "Idle", "attack": ["Cast"] } },
+    "wraith": { "file": "wraith.glb", "toon": true, "height": 1.85, "tint": "#b4d6cf", "clips": { "idle": "Idle_Armed", "run": "Sprint", "attack": ["Attack_B"] } },
+    "bomber": { "file": "bomber.glb", "toon": true, "height": 1.72, "clips": { "idle": "Idle", "run": "Run", "attack": ["Attack_Throw"] } },
+    "warden": { "file": "warden.glb", "toon": true, "height": 1.95, "clips": { "idle": "Idle_Shield", "run": "Walk", "attack": ["Attack_A"] } },
+    "crusher": { "file": "crusher.glb", "toon": true, "height": 2.2, "tint": "#a9bab6", "clips": { "idle": "Idle", "run": "Walk", "attack": ["Attack_Heavy"] } }
   }
 }

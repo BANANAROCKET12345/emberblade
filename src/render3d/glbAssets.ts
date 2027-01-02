@@ -29,6 +29,10 @@ export interface ModelEntry {
   grip: { position: [number, number, number]; rotation: [number, number, number]; scale: number };
   /** Draw the game's own cape. Detected from the model when left out. */
   cape?: boolean;
+  /** Cel shading: flat colour with one band of shade, as drawn animation has. */
+  toon: boolean;
+  /** Width of the ink line around the figure in metres; 0 draws none. */
+  outline: number;
 }
 
 export interface ModelManifest {
@@ -67,6 +71,8 @@ export function parseManifest(raw: unknown): ModelManifest {
       clips,
       grip: { position: triple(grip.position), rotation: triple(grip.rotation), scale: num(grip.scale, 1, 0.1, 10) },
       cape: typeof e.cape === 'boolean' ? e.cape : undefined,
+      toon: e.toon === true,
+      outline: num(e.outline, e.toon === true ? 0.011 : 0, 0, 0.08),
     };
   }
   return { animations: fileName(top.animations), characters };
@@ -429,8 +435,26 @@ export interface CutUniforms {
   uShift: { value: THREE.Vector3 };
 }
 
+/**
+ * Cel shading. The surface keeps its own colour, lit or shaded by which way it faces the key light;
+ * the scene's light only lifts it a little, so a figure reads the same in a dark room and on the title.
+ */
+const TOON_GLSL = `
+  vec3 base = diffuseColor.rgb;
+  float lum = dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(0.3, 0.59, 0.11))/max(dot(base, vec3(0.3, 0.59, 0.11)), 0.03);
+  #if NUM_DIR_LIGHTS > 0
+    float ndl = dot(normal, directionalLights[0].direction);
+  #else
+    float ndl = normal.y;
+  #endif
+  float band = smoothstep(-0.03, 0.05, ndl + 0.18);
+  vec3 shade = mix(vec3(0.66, 0.60, 0.74), vec3(1.0), band);
+  float level = 0.56 + 0.22*smoothstep(0.0, 2.0, lum);
+  outgoingLight = base*min(shade*level + uFill*0.32, 0.76) + totalEmissiveRadiance + uRim*pow(1.0 - facing, 4.0)*0.22;`;
+const INK_GLSL = 'outgoingLight = diffuseColor.rgb*vec3(0.05, 0.03, 0.045) + vec3(0.018, 0.008, 0.014);';
+
 /** Adds the game's hit flash, frost, charge glow, dissolve and rim light to a loaded material. */
-function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms, size: number, entry: ModelEntry): THREE.MeshStandardMaterial {
+function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms, size: number, entry: ModelEntry, ink = false): THREE.MeshStandardMaterial {
   const std = source as THREE.MeshStandardMaterial;
   const m = std.isMeshStandardMaterial ? std.clone() : new THREE.MeshStandardMaterial({ map: (source as THREE.MeshBasicMaterial).map ?? null });
   if (entry.tint) m.color.multiply(new THREE.Color(entry.tint));
@@ -438,6 +462,9 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms,
   // Blended hair cards and skins sort badly in a crowd; cut-outs and solids do not
   if (m.transparent) { m.transparent = false; m.alphaTest = Math.max(m.alphaTest, 0.4); m.depthWrite = true; }
   const uSize = { value: size };
+  // The ink line is the same body drawn inside out and a little larger
+  if (ink) { m.side = THREE.BackSide; m.map = null; m.normalMap = null; }
+  const grow = ink ? `transformed += normalize(objectNormal)*${(entry.outline / Math.max(size, 1e-6)).toFixed(6)};` : '';
   m.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms, { uTime: actorClock, uSize });
     shader.vertexShader = shader.vertexShader
@@ -449,7 +476,7 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms,
           mvPosition.xyz += (viewMatrix*vec4(uShift,0.0)).xyz;
           gl_Position = projectionMatrix*mvPosition;
         }`)
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position*uSize;');
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvObj = position*uSize; ${grow}`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vObj; varying float vCut; uniform float uTime, uFlash, uFrost, uGlow, uDissolve, uFill; uniform vec3 uFlashColor, uRim, uEdge;
@@ -467,11 +494,11 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms,
         if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(0.0, 0.07, vCut))*step(vCut, 0.5);
         if (uDissolve > 0.0) totalEmissiveRadiance += uEdge*(1.0-smoothstep(uDissolve, uDissolve+0.09, en(vObj*7.0)));`)
       .replace('#include <opaque_fragment>', `float facing = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
-        outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*pow(1.0 - facing, 2.6)*(0.8 + metalnessFactor*0.7);
+        ${ink ? INK_GLSL : entry.toon ? TOON_GLSL : 'outgoingLight = outgoingLight*1.45 + diffuseColor.rgb*uFill + uRim*pow(1.0 - facing, 2.6)*(0.8 + metalnessFactor*0.7);'}
         outgoingLight = mix(outgoingLight, uFlashColor*0.95, uFlash);
         #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'ember-glb';
+  m.customProgramCacheKey = () => `ember-glb${ink ? '-ink' : entry.toon ? '-toon' : ''}${grow}`;
   return m;
 }
 
@@ -659,6 +686,7 @@ export class GlbActor {
   private readonly mixer: THREE.AnimationMixer;
   private readonly layers = { upper: new Map<ActorClip, Layer>(), lower: new Map<ActorClip, Layer>() };
   private readonly materials: THREE.Material[] = [];
+  private readonly inks = new Set<THREE.Material>();
   private readonly sources = new Map<THREE.Material, THREE.Material>();
   private readonly half: CutUniforms = { uPlane: { value: new THREE.Vector4(0, 1, 0, 0) }, uHalf: { value: 0 }, uShift: { value: new THREE.Vector3() } };
   private readonly model: THREE.Object3D;
@@ -696,6 +724,21 @@ export class GlbActor {
       };
       mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material);
     });
+    if (asset.entry.outline > 0) {
+      const bodies: THREE.SkinnedMesh[] = [];
+      this.model.traverse((o) => (o as THREE.SkinnedMesh).isSkinnedMesh && bodies.push(o as THREE.SkinnedMesh));
+      for (const body of bodies) {
+        const source = this.sources.get((Array.isArray(body.material) ? body.material[0] : body.material))!;
+        const line = actorise(source, { ...uniforms, ...this.half }, asset.vertexSize, asset.entry, true);
+        this.sources.set(line, source);
+        this.inks.add(line);
+        this.materials.push(line);
+        const hull = new THREE.SkinnedMesh(body.geometry, line);
+        hull.bind(body.skeleton, body.bindMatrix);
+        hull.frustumCulled = false;
+        body.parent!.add(hull);
+      }
+    }
     const { scale, offset, yaw } = asset.fit;
     const holder = new THREE.Group();
     holder.scale.setScalar(scale);
@@ -939,7 +982,7 @@ export class GlbActor {
     const swap = (own: THREE.Material) => {
       let m = made.get(own);
       if (!m) {
-        m = actorise(this.sources.get(own)!, lower, this.asset.vertexSize, this.asset.entry);
+        m = actorise(this.sources.get(own)!, lower, this.asset.vertexSize, this.asset.entry, this.inks.has(own));
         made.set(own, m);
         this.materials.push(m);
       }
