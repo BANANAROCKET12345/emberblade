@@ -1,3 +1,4 @@
+import { openEarlyGl, startStoneBake, stoneBakeSettled, stoneSizeFor, takeEarlyGl } from './render3d/early';
 import { prefetchTitleModels } from './render3d/modelFiles';
 import './style.css';
 import './ui.css';
@@ -5,6 +6,7 @@ import './ui.css';
 import { CombatAudioSynth } from './audio/synth';
 import { WEAPON_LIST } from './data/weapons';
 import { GameController } from './engine/gameController';
+import { loadSettings } from './engine/storage';
 import { GamepadInput, PadFrame, rumble } from './input/gamepad';
 import { navigateMenu } from './input/menuNav';
 import type { AimTarget, GameRenderer } from './render/gameRenderer';
@@ -28,15 +30,27 @@ const ENEMY_LOCK_RANGE = 360;
 const wants3D = new URLSearchParams(window.location.search).get('renderer') !== '2d';
 const renderer3D = wants3D ? import('./render3d/renderer3d') : null;
 renderer3D?.catch(() => undefined);
-if (wants3D) prefetchTitleModels();
+if (wants3D) {
+  // Said up front, so the title is laid out for the 3D stage before the renderer exists
+  document.documentElement.dataset.render = '3d';
+  prefetchTitleModels();
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  startStoneBake(stoneSizeFor(loadSettings().quality, coarse));
+}
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-function setBootProgress(done: number): void {
-  document.getElementById('boot-bar')?.style.setProperty('transform', `scaleX(${done})`);
+/** How far the 3D stage has got; the start button shows it as a thin bar along its lower edge. */
+function setStageProgress(done: number): void {
+  document.documentElement.style.setProperty('--stage-progress', String(done));
 }
+
+/** Matches the loading screen's fade in index.html. */
+const BOOT_FADE_MS = 240;
+
+const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
 /** The Canvas 2D renderer is a second copy of every effect, so it is only fetched when it is needed. */
 async function createFallback(canvas: HTMLCanvasElement): Promise<GameRenderer> {
@@ -69,20 +83,23 @@ async function createRenderer(
   const requested = new URLSearchParams(window.location.search).get('renderer');
   if (renderer3D) {
     try {
-      const { Renderer3D } = await renderer3D;
-      setBootProgress(0.2);
-      // Let the loading screen paint before shader compilation blocks the GPU
+      const { Renderer3D, preloadHero } = await renderer3D;
+      // Unpacks the hero's model while the stone textures finish baking
+      preloadHero();
+      await stoneBakeSettled();
+      setStageProgress(0.2);
+      // Let the progress bar move before building the scene holds this thread
       await new Promise((resolve) => setTimeout(resolve, 30));
-      const renderer = new Renderer3D(canvas, { settings, mobile, force: requested === '3d', onLost });
-      document.documentElement.dataset.render = '3d';
+      const renderer = new Renderer3D(canvas, { settings, mobile, force: requested === '3d', onLost, gl: takeEarlyGl() });
       renderer.resize();
-      setBootProgress(0.45);
-      await renderer.warmUp(snapshot, setBootProgress);
+      setStageProgress(0.45);
+      await renderer.warmUp(snapshot, setStageProgress);
       return renderer;
     } catch (err) {
       console.info('3D renderer unavailable, using Canvas 2D:', err);
     }
   }
+  document.documentElement.dataset.render = '2d';
   return createFallback(canvas);
 }
 
@@ -120,11 +137,11 @@ function touchPadCopies(touch: HTMLElement): HTMLElement[] {
 }
 
 /**
- * Paints the combat HUD once behind the loading screen. The browser compiles its own shaders for
- * the gradients and glows on first use, which used to freeze the start of the first fight.
+ * Paints the combat HUD once, too faint to see, while the title menu is up. The browser compiles
+ * its own shaders for the gradients and glows on first use, which used to freeze the start of the
+ * first fight.
  */
 function paintCombatUi(mobile: boolean): () => void {
-  document.documentElement.dataset.touch = mobile ? 'true' : 'false';
   const hidden = ['combat-hud', ...(mobile ? ['touch-controls'] : [])]
     .map((id) => document.getElementById(id))
     .filter((e): e is HTMLElement => !!e)
@@ -134,8 +151,15 @@ function paintCombatUi(mobile: boolean): () => void {
   const banner = document.getElementById('hud-banner-text');
   if (banner) banner.textContent = '第一幕 · 烬铁地窟';
   hidden.forEach((e) => (e.hidden = false));
+  const faint = [document.getElementById('combat-hud'), touch, document.getElementById('overlay-draft')].filter((e): e is HTMLElement => !!e);
   touch?.classList.toggle('enabled-for-play', mobile);
   const copies = touch && mobile ? touchPadCopies(touch) : [];
+  // Drawn, so the browser prepares it, yet nothing of it shows through the menu or takes a click
+  const veil = (e: HTMLElement, on: boolean): void => {
+    e.style.opacity = on ? '0.004' : '';
+    e.style.pointerEvents = on ? 'none' : '';
+  };
+  [...faint, ...copies].forEach((e) => veil(e, true));
   // One card per frame style, so the first draft can deal its hand without a pause
   const draft = document.getElementById('overlay-draft');
   const hand = document.getElementById('draft-cards');
@@ -157,6 +181,7 @@ function paintCombatUi(mobile: boolean): () => void {
     }
     copies.forEach((e) => e.remove());
     hidden.forEach((e) => (e.hidden = true));
+    faint.forEach((e) => veil(e, false));
     touch?.classList.remove('enabled-for-play');
   };
 }
@@ -171,14 +196,19 @@ async function bootstrap(): Promise<void> {
   const initialSettings = controller.getSettings();
   const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
   await loadFonts();
-  const hideCombatUi = paintCombatUi(coarsePointer);
-  let renderer = await createRenderer(
-    canvas,
-    initialSettings,
-    coarsePointer,
-    controller.getSnapshot(),
-    () => {
+  // The title menu does not need the 3D stage, so the stage is built behind it: the menu appears
+  // as soon as the page itself is ready, and the scene fades in when its shaders are compiled.
+  let renderer: GameRenderer = idleRenderer;
+  let stageReady = false;
+  let stageLost = false;
+  let queuedRun: (() => void) | null = null;
+  let queuedLabel: { btn: HTMLElement; html: string } | null = null;
+  document.documentElement.dataset.stage = 'loading';
+  setStageProgress(0.08);
+  const buildStage = (): Promise<GameRenderer> =>
+    createRenderer(canvas, initialSettings, coarsePointer, controller.getSnapshot(), () => {
       // The GPU context was lost: carry on in 2D rather than freezing the run
+      stageLost = true;
       renderer.destroy();
       document.documentElement.dataset.render = '2d';
       renderer = idleRenderer;
@@ -188,11 +218,24 @@ async function bootstrap(): Promise<void> {
         renderer.setMobileMode(isMobileMode);
         renderer.resize();
       });
-    },
-  );
-  hideCombatUi();
+    });
+
+  /** Starts a run now, or as soon as the stage exists when the player is quicker than the loading. */
+  const enterRun = (go: () => void, buttonId = 'btn-start-run'): void => {
+    if (stageReady) {
+      go();
+      return;
+    }
+    queuedRun = go;
+    document.documentElement.dataset.stage = 'queued';
+    // The pressed button says what is happening until the run begins
+    if (queuedLabel) queuedLabel.btn.innerHTML = queuedLabel.html;
+    const btn = document.getElementById(buttonId);
+    queuedLabel = btn ? { btn, html: btn.innerHTML } : null;
+    if (btn) btn.textContent = '地牢开启中';
+  };
+
   const audio = new CombatAudioSynth(initialSettings);
-  renderer.setSettings(initialSettings);
   document.documentElement.dataset.touchLayout = initialSettings.touchLayout ?? 'arc';
 
   // Prevent browser context menu on canvas and touch controls so Right-Click / Long-Press stays razor-clean
@@ -346,19 +389,20 @@ async function bootstrap(): Promise<void> {
     onStartRun: () => {
       unlockAudioOnce();
       audio.playUiClick();
-      hasMouseMovedInCombat = false;
-      controller.startNewRun();
-      syncAll(true);
+      enterRun(() => {
+        hasMouseMovedInCombat = false;
+        controller.startNewRun();
+        syncAll(true);
+      });
     },
     onContinueRun: () => {
       unlockAudioOnce();
       audio.playUiClick();
-      hasMouseMovedInCombat = false;
-      const resumed = controller.resumeSavedRun();
-      if (!resumed) {
-        controller.startNewRun();
-      }
-      syncAll(true);
+      enterRun(() => {
+        hasMouseMovedInCombat = false;
+        if (!controller.resumeSavedRun()) controller.startNewRun();
+        syncAll(true);
+      }, 'btn-continue-run');
     },
     onPickDraft: (optionId: string) => {
       unlockAudioOnce();
@@ -731,12 +775,14 @@ async function bootstrap(): Promise<void> {
           e.preventDefault();
           unlockAudioOnce();
           audio.playUiClick();
-          hasMouseMovedInCombat = false;
           // Enter resumes an unfinished run; only the button can replace it
           if (target?.id === 'btn-start-run') overlays.requestNewRun();
           else {
-            if (!controller.resumeSavedRun()) controller.startNewRun();
-            syncAll(true);
+            enterRun(() => {
+              hasMouseMovedInCombat = false;
+              if (!controller.resumeSavedRun()) controller.startNewRun();
+              syncAll(true);
+            }, document.getElementById('btn-continue-run')?.hidden === false ? 'btn-continue-run' : 'btn-start-run');
           }
         }
         return;
@@ -1224,12 +1270,46 @@ async function bootstrap(): Promise<void> {
 
   // ==================== MAIN LOOP ====================
   syncAll();
-  renderer.render(controller.getSnapshot(), 0);
-  setBootProgress(1);
+  document.getElementById('boot-bar')?.style.setProperty('transform', 'scaleX(1)');
   const boot = document.getElementById('boot-screen');
   boot?.classList.add('done');
-  window.setTimeout(() => boot?.remove(), 400);
-  renderer.prepareInBackground?.();
+  window.setTimeout(() => boot?.remove(), BOOT_FADE_MS + 40);
+
+  // Opening the context can hold the whole screen still for a second or two (a laptop waking its
+  // fast GPU), so it waits until the loading screen has finished fading and the menu is in view
+  const stage = new Promise((resolve) => window.setTimeout(resolve, BOOT_FADE_MS + 60)).then(async () => {
+    if (controller.getSnapshot().phase === 'title') {
+      const hideCombatUi = paintCombatUi(isMobileMode);
+      // Two frames, so it has really been drawn once
+      await nextFrame();
+      await nextFrame();
+      hideCombatUi();
+      syncAll();
+    }
+    if (wants3D) openEarlyGl();
+    return buildStage();
+  });
+  void stage
+    .then((made) => {
+      if (stageLost) return;
+      renderer = made;
+      renderer.setSettings(controller.getSettings());
+      renderer.setMobileMode(isMobileMode);
+      renderer.resize();
+      renderer.render(controller.getSnapshot(), 0);
+      setStageProgress(1);
+      stageReady = true;
+      document.documentElement.dataset.stage = 'ready';
+      renderer.prepareInBackground?.();
+      if (queuedLabel) queuedLabel.btn.innerHTML = queuedLabel.html;
+      queuedLabel = null;
+      const go = queuedRun;
+      queuedRun = null;
+      go?.();
+    })
+    .catch((err: unknown) => {
+      console.error('The arena could not be prepared:', err);
+    });
 
   let lastTime = performance.now();
   let hudRefreshAcc = 0;
