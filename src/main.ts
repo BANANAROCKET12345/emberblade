@@ -2,6 +2,7 @@ import { openEarlyGl, startStoneBake, stoneBakeSettled, stoneSizeFor, takeEarlyG
 import { prefetchTitleModels } from './render3d/modelFiles';
 import './style.css';
 import './ui.css';
+import './menus.css';
 
 import { CombatAudioSynth } from './audio/synth';
 import { WEAPON_LIST } from './data/weapons';
