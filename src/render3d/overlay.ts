@@ -1,6 +1,7 @@
 import { EnemyInstance, PALETTE, RenderSnapshot, Vec2 } from '../types';
 import { drawIcon } from '../ui/icons';
 import { AimTarget } from '../render/gameRenderer';
+import { edgeMarker } from './framing';
 import { AIM_HEIGHT, clamp } from './space';
 
 export type Project = (x: number, y: number, height: number) => Vec2;
@@ -60,6 +61,7 @@ export class Overlay {
     g.lineJoin = 'round';
 
     for (const e of s.enemies) if (e.alive && !e.isBoss) this.enemyBar(e, project(e.x, e.y, heightOf(e)), k);
+    if (s.phase === 'playing') this.offscreen(s, project, w, h, k);
     this.playerTicks(s, project, k);
     this.doorLabels(s, project, k);
     this.chestLabel(s, project, k);
@@ -82,6 +84,37 @@ export class Overlay {
     }
     g.globalAlpha = 1;
     this.crosshair(s, dt, project, k);
+  }
+
+  /** Arrows on the screen edge for enemies the close camera leaves out of the picture. */
+  private offscreen(s: RenderSnapshot, project: Project, w: number, h: number, k: number): void {
+    const g = this.ctx;
+    const side = (this.mobile ? 14 : 22) * k;
+    for (const e of s.enemies) {
+      if (!e.alive) continue;
+      const p = project(e.x, e.y, 0.9);
+      const m = edgeMarker(p.x, p.y, w, h, side, 62 * k, side, (this.mobile && h > w ? 200 : 26) * k);
+      if (!m) continue;
+      const hot = e.state === 'windup' || e.state === 'attack';
+      const size = (e.isBoss ? 13 : 9) * k * (hot ? 1.25 : 1);
+      g.save();
+      g.translate(m.x, m.y);
+      g.rotate(m.angle);
+      g.globalAlpha = hot ? 0.95 : 0.6;
+      g.beginPath();
+      g.moveTo(size, 0);
+      g.lineTo(-size * 0.7, -size * 0.8);
+      g.lineTo(-size * 0.25, 0);
+      g.lineTo(-size * 0.7, size * 0.8);
+      g.closePath();
+      g.lineWidth = 2.4 * k;
+      g.strokeStyle = 'rgba(8,5,5,0.85)';
+      g.stroke();
+      g.fillStyle = e.isBoss || e.elite ? PALETTE.gold : hot ? PALETTE.crimsonBright : PALETTE.ivory;
+      g.fill();
+      g.restore();
+    }
+    g.globalAlpha = 1;
   }
 
   private enemyBar(e: EnemyInstance, p: Vec2, k: number): void {

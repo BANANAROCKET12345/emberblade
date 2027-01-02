@@ -13,6 +13,7 @@ import { glbLibrary } from './glbAssets';
 import { ENEMY_MODEL_IDS, enemyJobs, EnemyModel } from './models';
 import { Overlay } from './overlay';
 import { GradeState, PostPipeline, PostQuality } from './post';
+import { frameArena } from './framing';
 import { AIM_HEIGHT, clamp, damp, HALF_D, HALF_W, lerp, wl, wx, wz } from './space';
 
 type Tier = Exclude<QualityPreset, 'auto'>;
@@ -1008,21 +1009,13 @@ export class Renderer3D implements GameRenderer {
       offset.set(Math.sin(a) * dist, 1.7, Math.cos(a) * dist);
       rate = 2.5;
     } else {
-      let dist = this.fitDistance(aspect);
-      let follow = 0.07;
-      if (aspect < 0.85) {
-        // Tall phones: frame about 14 units of floor and keep it above the thumb controls
-        dist = (s.doorsOpen ? 7.7 : 6.9) / (Math.tan((FOV * Math.PI) / 360) * aspect);
-        follow = 1;
-      } else if (this.width < 620 || this.height < 430) {
-        dist *= 0.74;
-        follow = 1;
-      }
+      const frame = frameArena(aspect, this.width, this.height, this.fitDistance(aspect), s.doorsOpen, s.enemies.some((e) => e.isBoss && e.alive));
+      const dist = frame.dist;
       const halfView = Math.tan((FOV * Math.PI) / 360) * dist * aspect;
-      const limX = Math.max(0, HALF_W + 0.6 - halfView);
+      const limX = Math.max(0, HALF_W + frame.padX - halfView);
       // With the doors open both of them belong in the picture, as long as the hero stays in it too
-      const side = s.doorsOpen && aspect < 0.85 ? clamp(0, hx - halfView + 1.4, hx + halfView - 1.4) : hx;
-      target.set(follow === 1 ? clamp(side, -limX, limX) : hx * follow, 0, (aspect < 0.85 ? clamp(hz * 0.5 - 3, -4.5, -1) : follow === 1 ? clamp(hz * 0.6, -2.6, 2.6) : hz * follow) - 0.35);
+      const side = s.doorsOpen && frame.portrait ? clamp(0, hx - halfView + 1.4, hx + halfView - 1.4) : hx;
+      target.set(clamp(side * frame.follow, -limX, limX), 0, clamp(hz * frame.followZ + frame.biasZ, frame.minZ, frame.maxZ) - 0.35);
       const punch = 1 - this.punch - (s.phase === 'game_over' ? 0.25 : 0);
       if (s.phase === 'game_over') target.set(hx, 0.4, hz);
       offset.set(0, Math.sin(TILT), Math.cos(TILT)).multiplyScalar(dist * punch);
