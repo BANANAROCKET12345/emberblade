@@ -101,6 +101,10 @@
 ## 界面
 
 - `src/ui.css`（`skin` 层，优先级最高）是外观：图标、鎏金边框、战斗 HUD、塔罗卡牌、按钮；`src/style.css` 只剩弹窗和触屏的布局。
+- `src/menus.css`（同在 `skin` 层，在 `ui.css` 之后加载）是菜单的细节：祭坛、图鉴、设置、暂停、结算。开关和滑条是自绘的（`appearance: none`），滑条的填充长度来自 `overlays.ts` 写入的 `--pct`。
+- 图鉴条目统一由 `renderCodexContent` 里的 `entry()` 生成（左侧徽记 + 名称 + 标签 + 正文）；没有图标的敌人用名字首字做徽记。窄屏（≤520px）下四个标签只显示两个字，完整名称在 `aria-label` 里。
+- 结算页先显示风格评级和得分（`.end-hero`），其余六项在下方；矮横屏下 `.end-hero` 用 `display: contents` 回到两行四列，保证一屏放得下。
+- 祭坛买不起时按钮仍然禁用，但会写明「还差 N」；暂停菜单只有「继续战斗」是主按钮，其余四个同一种样式。
 - 图标都在 `src/ui/icons.ts`，页面用 `<i data-icon="名字">`，画布用 `drawIcon`。不要用表情符号，测试会拦。
 - 标题字体是裁剪过的，只含用到的字。改了界面或数据里的文字后，如果 `tests/fonts-icons.test.ts` 失败，运行
   `node scripts/font-charset.mjs > src/fonts/charset.txt`，再用 fontTools 按这份字表重新裁剪 Noto Serif SC（字重 900）成 `ember-serif.woff2`。

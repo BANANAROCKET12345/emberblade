@@ -422,17 +422,18 @@ export class UIOverlays {
       const rank = upgrades[u.id] ?? 0;
       const cost = nextUpgradeCost(upgrades, u.id);
       const pips = u.costs.map((_, i) => `<span class="stat-pip${i < rank ? ' filled' : ''}"></span>`).join('');
-      const now = rank > 0 ? `当前：${u.format(upgradeValue(upgrades, u.id))}` : '尚未强化';
+      const now = rank > 0 ? `当前：${u.format(upgradeValue(upgrades, u.id))}` : '未强化';
+      const short = cost !== null && ash < cost;
       return `
         <div class="altar-row fill-card${cost === null ? ' is-full' : ''}" data-fill-id="${u.id}" style="--weapon-color: ${u.accent}; --fill-color: ${u.accent}; --fill: ${rank / u.costs.length}">
           <span class="altar-icon" aria-hidden="true">${icon(u.icon)}</span>
           <div class="altar-copy">
             <div class="altar-name">${escapeHtml(u.name)} <span class="stat-pips" aria-label="${rank} / ${u.costs.length} 级">${pips}</span></div>
             <p>${escapeHtml(u.description)}</p>
-            <small>${escapeHtml(now)}</small>
+            <small${rank > 0 ? '' : ' class="is-unranked"'}>${escapeHtml(now)}</small>
           </div>
-          <button type="button" class="btn ${cost !== null && ash >= cost ? 'btn-gold' : 'btn-stone'}" data-upgrade="${u.id}" ${cost === null || ash < cost ? 'disabled' : ''}>
-            ${cost === null ? '已满级' : `${cost} 血烬`}
+          <button type="button" class="btn altar-buy ${cost === null ? 'is-done' : short ? 'btn-stone is-short' : 'btn-gold'}" data-upgrade="${u.id}" ${cost === null || short ? 'disabled' : ''}${cost === null ? '' : ` aria-label="${short ? `${cost} 血烬，还差 ${cost - ash}` : `强化：${cost} 血烬`}"`}>
+            ${cost === null ? `${icon('check')} 已满级` : `<span class="altar-cost">${icon('ash')}${cost}</span>${short ? `<small>还差 ${cost - ash}</small>` : '<small>强化</small>'}`}
           </button>
         </div>`;
     }).join('');
@@ -618,16 +619,19 @@ export class UIOverlays {
     this.setMaster.addEventListener('input', () => {
       const v = Number(this.setMaster.value);
       this.setMasterVal.textContent = `${v}%`;
+      this.setMaster.style.setProperty('--pct', `${v}%`);
       this.cb.onUpdateSettings({ masterVolume: v / 100 });
     });
     this.setSfx.addEventListener('input', () => {
       const v = Number(this.setSfx.value);
       this.setSfxVal.textContent = `${v}%`;
+      this.setSfx.style.setProperty('--pct', `${v}%`);
       this.cb.onUpdateSettings({ sfxVolume: v / 100 });
     });
     this.setBgm.addEventListener('input', () => {
       const v = Number(this.setBgm.value);
       this.setBgmVal.textContent = `${v}%`;
+      this.setBgm.style.setProperty('--pct', `${v}%`);
       this.cb.onUpdateSettings({ bgmVolume: v / 100 });
     });
     this.setMute.addEventListener('change', () => {
@@ -1481,15 +1485,20 @@ export class UIOverlays {
 
     this.btnEndEndless.hidden = !isVictory;
 
+    const rank = t.peakStyleRank;
+    const cell = (label: string, value: string | number): string =>
+      `<div class="telemetry-card"><span class="telemetry-label">${label}</span><span class="telemetry-val">${value}</span></div>`;
     this.endTelemetry.innerHTML = `
-      <div class="telemetry-card"><span class="telemetry-label">抵达关卡</span><span class="telemetry-val">${state.endless ? `L${state.endlessLoop} ` : ''}第${ACT_NAMES[state.act - 1]}幕 ${state.roomInAct}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">最终得分</span><span class="telemetry-val">${Math.floor(t.score).toLocaleString()}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">风格巅峰</span><span class="telemetry-val">${t.peakStyleRank === 'SSS' ? 'SSS' : t.peakStyleRank}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">弹反次数</span><span class="telemetry-val">${t.parries}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">完美闪避</span><span class="telemetry-val">${t.perfectDodges}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">总输出伤害</span><span class="telemetry-val">${Math.floor(t.damageDealt).toLocaleString()}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">斩杀敌人</span><span class="telemetry-val">${t.kills}</span></div>
-      <div class="telemetry-card"><span class="telemetry-label">本次耗时</span><span class="telemetry-val">${formatDuration(t.elapsedSeconds)}</span></div>
+      <div class="end-hero">
+        <div class="end-rank" data-rank="${rank}"><span class="telemetry-label">风格巅峰</span><strong>${rank}</strong></div>
+        <div class="end-score"><span class="telemetry-label">最终得分</span><strong>${Math.floor(t.score).toLocaleString()}</strong></div>
+      </div>
+      ${cell('抵达关卡', `${state.endless ? `L${state.endlessLoop} ` : ''}第${ACT_NAMES[state.act - 1]}幕 ${state.roomInAct}`)}
+      ${cell('斩杀敌人', t.kills)}
+      ${cell('总输出伤害', Math.floor(t.damageDealt).toLocaleString())}
+      ${cell('弹反次数', t.parries)}
+      ${cell('完美闪避', t.perfectDodges)}
+      ${cell('本次耗时', formatDuration(t.elapsedSeconds))}
     `;
 
     const chips: string[] = [];
@@ -1532,173 +1541,90 @@ export class UIOverlays {
   }
 
   private renderCodexContent(meta?: MetaProgress): void {
+    /** One entry: a medal in the entry's colour, then its name, tag and text. */
+    const entry = (accent: string, medal: string, title: string, pill: string, body: string): string => `
+      <article class="codex-card" style="--entry-accent: ${accent}">
+        <span class="codex-medal" aria-hidden="true">${medal}</span>
+        <div class="codex-card-main">
+          <div class="codex-card-head">
+            <span class="codex-card-title">${escapeHtml(title)}</span>
+            <span class="codex-pill">${pill}</span>
+          </div>
+          ${body}
+        </div>
+      </article>`;
+    const text = (value: string): string => `<p class="codex-card-desc">${escapeHtml(value)}</p>`;
+    /** Entries without an icon of their own are stamped with the first character of their name. */
+    const seal = (name: string): string => `<span class="codex-seal">${escapeHtml([...name][0] ?? '')}</span>`;
+    const section = (title: string, cards: string, wide = false): string =>
+      `<h3 class="codex-section-title">${title}</h3><div class="codex-grid${wide ? ' is-wide' : ''}">${cards}</div>`;
+
     if (this.activeCodexTab === 'weapons') {
-      const weaponHtml = WEAPON_LIST.map(
-        (w) => `
-          <article class="codex-card" style="--entry-accent: ${w.color}">
-            <div class="codex-card-head">
-              <span class="codex-card-title">${escapeHtml(w.name)}</span>
-              <span class="codex-pill">${escapeHtml(w.playstyle)}</span>
-            </div>
-            <p class="codex-card-desc">${escapeHtml(w.description)}</p>
-            <p class="codex-card-desc">三段连招：${w.combo.map((c) => `${c.name}(${c.damage})`).join(' → ')}</p>
-            <p class="codex-card-desc">血月奥义：<strong>${escapeHtml(w.ultName)}</strong> — ${escapeHtml(w.ultDescription)}</p>
-          </article>
-        `,
+      const pips = (label: string, count: number): string =>
+        `<span class="codex-stat">${label}<span class="stat-pips" aria-label="${count} / 5">${Array.from({ length: 5 }, (_, i) => `<span class="stat-pip${i < count ? ' filled' : ''}"></span>`).join('')}</span></span>`;
+      const weaponHtml = WEAPON_LIST.map((w) =>
+        entry(w.color, icon(w.id), w.name, escapeHtml(w.playstyle), `
+          ${text(w.description)}
+          <div class="codex-stats">${pips('攻速', w.statsPreview.speed)}${pips('威力', w.statsPreview.power)}${pips('范围', w.statsPreview.range)}${pips('弹反', w.statsPreview.parry)}</div>
+          <ol class="codex-combo" aria-label="三段连招">${w.combo.map((c) => `<li>${escapeHtml(c.name)}<b>${c.damage}</b></li>`).join('')}</ol>
+          <div class="codex-ult"><span>血月奥义</span><strong>${escapeHtml(w.ultName)}</strong><p>${escapeHtml(w.ultDescription)}</p></div>`),
       ).join('');
-
-      const modsHtml = WEAPON_MODS.map(
-        (m) => `
-          <article class="codex-card" style="--entry-accent: ${m.accent}">
-            <div class="codex-card-head">
-              <span class="codex-card-title">${icon(m.icon)} ${escapeHtml(m.name)}</span>
-              <span class="codex-pill">${escapeHtml(m.tag)}</span>
-            </div>
-            <p class="codex-card-desc">${escapeHtml(m.description)}</p>
-          </article>
-        `,
-      ).join('');
-
-      this.codexBody.innerHTML = `
-        <h3 class="codex-section-title">三大初始兵器</h3>
-        <div class="codex-grid">${weaponHtml}</div>
-        <h3 class="codex-section-title">灰烬铁砧 · 武器锻造改造（${WEAPON_MODS.length}）</h3>
-        <div class="codex-grid">${modsHtml}</div>
-      `;
+      const modsHtml = WEAPON_MODS.map((m) => entry(m.accent, icon(m.icon), m.name, escapeHtml(m.tag), text(m.description))).join('');
+      this.codexBody.innerHTML =
+        section('三大初始兵器', weaponHtml, true) + section(`灰烬铁砧 · 武器锻造改造（${WEAPON_MODS.length}）`, modsHtml);
       return;
     }
 
     if (this.activeCodexTab === 'boons') {
-      const duosHtml = DUO_BOONS.map(
-        (d) => `
-          <article class="codex-card" style="--entry-accent: ${d.color}">
-            <div class="codex-card-head">
-              <span class="codex-card-title">${icon(d.icon)} ${escapeHtml(d.name)}</span>
-              <span class="codex-pill">双重神佑</span>
-            </div>
-            <p class="codex-card-desc">${escapeHtml(d.description)}</p>
-          </article>
-        `,
-      ).join('');
-
+      const duosHtml = DUO_BOONS.map((d) => entry(d.color, icon(d.icon), d.name, '双重神佑', text(d.description))).join('');
       const elementSections = (['ember', 'volt', 'frost', 'blood'] as const)
         .map((elId) => {
           const info = ELEMENT_META[elId];
           const cards = BOONS.filter((b) => b.element === elId)
-            .map(
-              (b) => `
-                <article class="codex-card" style="--entry-accent: ${b.color}">
-                  <div class="codex-card-head">
-                    <span class="codex-card-title">${icon(b.icon)} ${escapeHtml(b.name)}</span>
-                    <span class="codex-pill">${escapeHtml(rarityLabel(b.rarity))}</span>
-                  </div>
-                  <p class="codex-card-desc">${escapeHtml(b.description)}</p>
-                </article>
-              `,
-            )
+            .map((b) => entry(b.color, icon(b.icon), b.name, escapeHtml(rarityLabel(b.rarity)), text(b.description)))
             .join('');
-          return `
-            <h3 class="codex-section-title">${icon(info.icon)} ${escapeHtml(info.name)} · ${escapeHtml(info.patron)}</h3>
-            <div class="codex-grid">${cards}</div>
-          `;
+          return section(`${icon(info.icon)} ${escapeHtml(info.name)} · ${escapeHtml(info.patron)}`, cards);
         })
         .join('');
-
-      this.codexBody.innerHTML = `
-        <h3 class="codex-section-title">传奇双重神佑（同时持有双系神佑解锁）</h3>
-        <div class="codex-grid">${duosHtml}</div>
-        ${elementSections}
-      `;
+      this.codexBody.innerHTML = section('传奇双重神佑（同时持有双系神佑解锁）', duosHtml) + elementSections;
       return;
     }
 
     if (this.activeCodexTab === 'chaos') {
-      const chaosHtml = CHAOS_CONTRACTS.map(
-        (c) => `
-          <article class="codex-card" style="--entry-accent: ${c.accent}">
-            <div class="codex-card-head">
-              <span class="codex-card-title">${icon(c.icon)} ${escapeHtml(c.name)}</span>
-              <span class="codex-pill">混沌</span>
-            </div>
-            <p class="codex-card-desc">${icon('up', 'good')} ${escapeHtml(c.upside)}</p>
-            <p class="codex-card-sub">${icon('down', 'bad')} ${escapeHtml(c.downside)}</p>
-          </article>
-        `,
+      const chaosHtml = CHAOS_CONTRACTS.map((c) =>
+        entry(c.accent, icon(c.icon), c.name, '混沌', `
+          <p class="codex-card-desc codex-gain">${icon('up', 'good')} ${escapeHtml(c.upside)}</p>
+          <p class="codex-card-sub codex-cost">${icon('down', 'bad')} ${escapeHtml(c.downside)}</p>`),
       ).join('');
-
-      const relicsHtml = SHOP_RELICS.map(
-        (r) => `
-          <article class="codex-card" style="--entry-accent: ${r.accent}">
-            <div class="codex-card-head">
-              <span class="codex-card-title">${icon(r.icon)} ${escapeHtml(r.name)}</span>
-              <span class="codex-pill">${icon('coin')}${r.price}</span>
-            </div>
-            <p class="codex-card-desc">${escapeHtml(r.description)}</p>
-          </article>
-        `,
-      ).join('');
-
-      this.codexBody.innerHTML = `
-        <h3 class="codex-section-title">混沌契约（高风险质变）</h3>
-        <div class="codex-grid">${chaosHtml}</div>
-        <h3 class="codex-section-title">黑市秘商圣物</h3>
-        <div class="codex-grid">${relicsHtml}</div>
-      `;
+      const relicsHtml = SHOP_RELICS.map((r) => entry(r.accent, icon(r.icon), r.name, `${icon('coin')}${r.price}`, text(r.description))).join('');
+      this.codexBody.innerHTML = section('混沌契约（高风险质变）', chaosHtml) + section('黑市秘商圣物', relicsHtml);
       return;
     }
 
     // Bestiary & Records
-    const bossesHtml = BOSS_LIST.map(
-      (b) => `
-        <article class="codex-card" style="--entry-accent: ${b.color}">
-          <div class="codex-card-head">
-            <span class="codex-card-title">${icon('skull')} ${escapeHtml(b.name)}</span>
-            <span class="codex-pill">第${ACT_NAMES[b.act - 1]}幕 · HP ${b.hp}${b.isTwinBoss ? '×2' : ''}</span>
-          </div>
-          <p class="codex-card-desc">${escapeHtml(b.title)} — ${escapeHtml(b.description)}</p>
-        </article>
-      `,
+    const bossesHtml = BOSS_LIST.map((b) =>
+      entry(b.color, icon('skull'), b.name, `第${ACT_NAMES[b.act - 1]}幕 · HP ${b.hp}${b.isTwinBoss ? '×2' : ''}`, `
+        <p class="codex-card-epithet">${escapeHtml(b.title)}</p>${text(b.description)}`),
     ).join('');
-
-    const enemiesHtml = ENEMY_LIST.map(
-      (e) => `
-        <article class="codex-card" style="--entry-accent: ${e.accent}">
-          <div class="codex-card-head">
-            <span class="codex-card-title">${escapeHtml(e.name)}</span>
-            <span class="codex-pill">${escapeHtml(e.role)}</span>
-          </div>
-          <p class="codex-card-desc">${escapeHtml(e.description)}</p>
-        </article>
-      `,
-    ).join('');
-
+    const enemiesHtml = ENEMY_LIST.map((e) => entry(e.accent, seal(e.name), e.name, escapeHtml(e.role), text(e.description))).join('');
     const historyHtml =
       meta && meta.runHistory.length > 0
         ? meta.runHistory
             .slice(0, 8)
             .map((r) => {
               const w = getWeaponDef(r.weaponId);
-              return `
-                <article class="codex-card" style="--entry-accent: ${r.victory ? PALETTE.gold : PALETTE.crimson}">
-                  <div class="codex-card-head">
-                    <span class="codex-card-title">${r.victory ? '通关' : '陨落'} · ${escapeHtml(w.name)}</span>
-                    <span class="codex-pill">${r.score.toLocaleString()} 分</span>
-                  </div>
-                  <p class="codex-card-desc">第${ACT_NAMES[r.actReached - 1] ?? r.actReached}幕 第 ${r.roomReached} 室 · 风格 ${r.peakStyle} · 弹反 ${r.parries} · 极闪 ${r.perfectDodges} · 耗时 ${formatDuration(r.durationSec)}</p>
-                </article>
-              `;
+              return entry(
+                r.victory ? PALETTE.gold : PALETTE.crimson,
+                icon(w.id),
+                `${r.victory ? '通关' : '陨落'} · ${w.name}`,
+                `${r.score.toLocaleString()} 分`,
+                text(`第${ACT_NAMES[r.actReached - 1] ?? r.actReached}幕 第 ${r.roomReached} 室 · 风格 ${r.peakStyle} · 弹反 ${r.parries} · 极闪 ${r.perfectDodges} · 耗时 ${formatDuration(r.durationSec)}`),
+              );
             })
             .join('')
-        : '<p class="codex-card-desc">暂无出征记录，踏入血月地牢书写你的首战战绩！</p>';
-
-    this.codexBody.innerHTML = `
-      <h3 class="codex-section-title">三大幕首领</h3>
-      <div class="codex-grid">${bossesHtml}</div>
-      <h3 class="codex-section-title">地牢敌军档案</h3>
-      <div class="codex-grid">${enemiesHtml}</div>
-      <h3 class="codex-section-title">近期战绩记录</h3>
-      <div class="codex-grid">${historyHtml}</div>
-    `;
+        : '<p class="codex-card-desc codex-empty">暂无出征记录，踏入血月地牢书写你的首战战绩！</p>';
+    this.codexBody.innerHTML =
+      section('三大幕首领', bossesHtml, true) + section('地牢敌军档案', enemiesHtml) + section('近期战绩记录', historyHtml);
   }
 
   private syncSettingsInputs(settings: GameSettings, force: boolean): void {
@@ -1712,10 +1638,13 @@ export class UIOverlays {
     const b = Math.round(settings.bgmVolume * 100);
     this.setMaster.value = String(m);
     this.setMasterVal.textContent = `${m}%`;
+    this.setMaster.style.setProperty('--pct', `${m}%`);
     this.setSfx.value = String(s);
     this.setSfxVal.textContent = `${s}%`;
+    this.setSfx.style.setProperty('--pct', `${s}%`);
     this.setBgm.value = String(b);
     this.setBgmVal.textContent = `${b}%`;
+    this.setBgm.style.setProperty('--pct', `${b}%`);
     this.setMute.checked = settings.muted;
     this.setShake.checked = settings.screenShake;
     this.setHitstop.checked = settings.hitstop;
