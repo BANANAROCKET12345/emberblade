@@ -314,7 +314,7 @@ export class CombatEffects {
             float n2 = texture2D(uNoise, vP*0.5 + vec2(uSeed, uTime*0.11)).g;
             float m = smoothstep(1.0, 0.35, r + (n-0.5)*0.7);
             col = mix(uC, vec3(1.0,0.86,0.5), smoothstep(0.55,0.85,n2)*m*0.8);
-            a = m*(0.25+n2*0.9)*uP;
+            a = min(m*(0.25+n2*0.9)*uP, 0.5);   // never a solid lid over whoever stands in it
           }
           // The moment it goes off: bright rim, but the middle stays see-through so the hero is never hidden
           float flash = uOn; col = mix(col, vec3(1.0,0.95,0.85), flash*0.3);

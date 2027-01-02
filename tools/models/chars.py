@@ -187,7 +187,7 @@ def horn(b, s, pts, width, col, n=8): b.strand([(s * x, y, z) for x, y, z in pts
 def robe(bd, rows, outer, inner, hem, gap=0.0, drop=0.0, n=22): skirt(bd, rows, outer, inner, hem, gap=gap, n=n, drop=drop)
 
 def thrall():
-    pal = P(skin='#a99bc4', skin_sh='#8c7fab', hair='#3a2c4a', hair_sh='#241a30', hair_tip='#7a3b5a', bone='#efe6d6', cloth='#5a2233', cloth2='#37131f', wrap='#d8cfc0', claw='#2a2030')
+    pal = P(skin='#c4b4ea', skin_sh='#9c8bcd', hair='#5a3f7c', hair_sh='#3a2852', hair_tip='#c0507a', bone='#efe6d6', cloth='#b0304a', cloth2='#6e1a2c', wrap='#d8cfc0', claw='#2a2030')
     hd, bd = Builder(), Builder()
     head(hd, pal, jaw=0.92); hair_cap(hd, pal, low=0.42)
     for x, y, z, dx, dy, dz in ((-.06, -.03, 1.0, -.07, -.05, .09), (0, -.045, 1.0, .0, -.09, .11), (.06, -.03, 1.0, .07, -.05, .09), (-.085, .03, .9, -.10, .02, .07), (.085, .03, .9, .10, .02, .07),
@@ -327,7 +327,7 @@ def pauldron(bd, col, col2, k=1.0, z=0.0):
         bd.strand(pts, wd, .022 * k, {'upperarm_l': .7, 'spine_03': .3}, c, (.2, .045, 1.40), 8, flat=0.5, tip=0.02)
 
 def iron_reaper():
-    pal = P(skin='#3f3f52', skin_sh='#2a2a38', iron='#4a4a60', iron2='#2a2a38', edge='#8a8aa6', glow='#ff5a2a', core='#ffb347', cloth='#7a1626', cloth2='#3c0a13', bone='#e8dfcf', wood='#2a2028')
+    pal = P(skin='#4e4e68', skin_sh='#34344a', iron='#66709a', iron2='#3a4060', edge='#d9b25a', glow='#ff5a2a', core='#ffb347', cloth='#7a1626', cloth2='#3c0a13', bone='#e8dfcf', wood='#2a2028')
     hd, bd = Builder(), Builder()
     head(hd, pal, jaw=1.18, ears=False)
     hd.strand([(0, -.10, hz(.74)), (0, -.075, hz(1.0)), (0, .02, hz(1.12)), (0, .11, hz(1.0)), (0, .13, hz(.7))], .022, .03, {'Head': 1}, pal['edge'], (0, 0, hz(.5)), 9, flat=0.9, tip=0.3, taper=4)
@@ -351,7 +351,7 @@ def iron_reaper():
     return [(hd, 1), (bd, 0)]
 
 def storm_twins():
-    pal = P(skin='#ffe9de', skin_sh='#f3cbbd', white='#f2f6ff', white2='#c9d6f2', blue='#3f74d8', blue2='#27479a', gold='#e8c35a', ice='#bfeaff', ice2='#6fb8ff', hair='#e8f3ff', hair_sh='#9fbfe8', hair_tip='#5fa0ff', steel='#dfeeff')
+    pal = P(skin='#ffe9de', skin_sh='#f3cbbd', white='#e4ecfc', white2='#7ea3e6', blue='#3468d6', blue2='#223f96', gold='#e8c35a', ice='#bfeaff', ice2='#6fb8ff', hair='#e8f3ff', hair_sh='#9fbfe8', hair_tip='#5fa0ff', steel='#dfeeff')
     hd, bd = Builder(), Builder()
     head(hd, pal); hair_cap(hd, pal)
     fringe(hd, pal, ((-.080, -.079, .47), (-.053, -.046, .56), (-.026, -.017, .60), (.006, .015, .56), (.033, .044, .60), (.058, .066, .55), (.082, .082, .47)))
