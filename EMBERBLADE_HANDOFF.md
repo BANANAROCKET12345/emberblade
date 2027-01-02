@@ -82,7 +82,21 @@
 `models.ts` 是敌人和 Boss，`rig.ts` 负责拼装和缓存。加载时只生成当前武器的主角；其余武器、敌人和 Boss 由
 `prepareInBackground` 在标题页后台逐件生成（已有 `.glb` 的会跳过），新增角色要能被 `heroJobs` 或 `enemyJobs` 覆盖到。着色器在 `warmUp` 里用
 `compileAsync` 并行编译，新增材质变体要让它在那一刻已经在场景里，否则首次绘制会卡顿。
-界面也一样：`paintCombatUi`（`src/main.ts`）在加载画面背后先把战斗 HUD 和触屏按钮的各种状态（按下、弹反、冷却、奥义就绪）画一遍；新增按钮状态要加进 `TOUCH_LOOKS`。`tests/models.test.ts` 会检查三角面预算。
+界面也一样：`paintCombatUi`（`src/main.ts`）在标题菜单出现后，用几乎透明的方式把战斗 HUD 和触屏按钮的各种状态（按下、弹反、冷却、奥义就绪）画一遍；新增按钮状态要加进 `TOUCH_LOOKS`。`tests/models.test.ts` 会检查三角面预算。
+
+## 启动顺序（菜单先出，3D 后到）
+
+标题菜单不需要 WebGL，所以不再等 3D：
+
+1. 页面一到，`index.html` 里的 `<link rel="preload">`（`vite.config.ts` 的 `preloadTitleFiles` 生成）就并行下载渲染器分包和主角模型，标成低优先级，入口脚本、样式和字体排在前面。
+2. `src/main.ts` 顶部启动 `stoneWorker`，在后台线程烘焙地砖贴图（`stoneBake.ts` 是不依赖 Three.js 的纯计算，`stoneCache.ts` 把结果交给 `bakeStoneMaps`；worker 失败或超时就回到主线程现算）。
+3. 字体就绪后加载画面淡出（`BOOT_FADE_MS`，要和 `index.html` 里 `.boot-screen` 的过渡时间一致，测试会查），菜单可用，`data-stage="loading"`。
+4. 淡出结束后才 `openEarlyGl()` 打开 WebGL 上下文、建 `Renderer3D`、编译着色器。打开上下文在双显卡笔记本上可能让整个屏幕停一两秒，所以必须排在菜单显示之后。
+5. 就绪后 `data-stage="ready"`，3D 画布淡入。
+
+这期间 `renderer` 是 `idleRenderer`。所有进入战斗的入口都要走 `enterRun()`：舞台没好时它把这次开始记下来（`data-stage="queued"`，按钮显示「地牢开启中」，下沿是进度条），就绪后自动开始。新增的开始方式不要直接调 `controller.startNewRun()`。
+
+角色材质的噪声 `en()`（`parts.ts` 的 `NOISE_GLSL`）读一张 256×256 贴图（`uNoise3`），不要改回哈希计算：那会让每个角色着色器的编译时间翻倍。用到 `NOISE_GLSL` 的材质都要在 `onBeforeCompile` 里带上 `uNoise3: actorNoise`。
 
 ## 界面
 
@@ -146,7 +160,8 @@
 
 ## 已知限制
 
-- 首次打开要编译着色器，测试机上约 5 秒，有加载画面；之后有缓存会快很多。
+- 首次打开要编译着色器。测试机上首次访问约 2 秒出现菜单、约 5.5 秒出现 3D 场景（改之前约 7 秒才出现标题页）；之后有缓存会快很多。
+- `npm run build:single` 会把 `dist/` 换成单文件版本，部署前最后一步必须是 `npm run build`。
 - 减少闪光、高对比弹幕只对 3D 渲染器生效。
 - 切到后台会自动暂停并静音。
 - 没有在真手机和真手柄上测过，只用 Chrome 模拟过。
