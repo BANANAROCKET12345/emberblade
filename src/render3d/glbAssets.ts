@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { fetchModelFile, modelsReachable, releaseModelFile } from './modelFiles';
-import { ActorUniforms, actorClock, NOISE_GLSL } from './parts';
+import { ActorUniforms, actorClock, actorNoise, NOISE_GLSL } from './parts';
 import { smooth } from './motion';
 import { clamp, damp } from './space';
 
@@ -466,7 +466,7 @@ function actorise(source: THREE.Material, uniforms: ActorUniforms & CutUniforms,
   if (ink) { m.side = THREE.BackSide; m.map = null; m.normalMap = null; }
   const grow = ink ? `transformed += normalize(objectNormal)*${(entry.outline / Math.max(size, 1e-6)).toFixed(6)};` : '';
   m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms, { uTime: actorClock, uSize });
+    Object.assign(shader.uniforms, uniforms, { uTime: actorClock, uSize, uNoise3: actorNoise });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vObj; varying float vCut; uniform float uSize, uHalf; uniform vec4 uPlane; uniform vec3 uShift;')
       .replace('#include <project_vertex>', `#include <project_vertex>
